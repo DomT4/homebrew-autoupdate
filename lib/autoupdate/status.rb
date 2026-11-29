@@ -75,10 +75,13 @@ module Autoupdate
     elsif interval
       details << "Schedule: every #{Autoupdate::Interval.describe(interval.to_i)} (#{interval} seconds)"
     end
-    details << "Run at login: #{plist["RunAtLoad"] ? "yes" : "no"}"
+    run_at_login = plist["RunAtLoad"] ? "yes" : "no"
+    cleanup = script.include?("#{Autoupdate::Core.brew} cleanup") ? "yes" : "no"
+    ac_power_only = script.include?("/usr/bin/pmset -g ps") ? "yes" : "no"
+    details << "Run at login: #{run_at_login}"
     details << "Upgrade: #{upgrade_summary(status_script)}"
-    details << "Cleanup: #{script.include?("#{Autoupdate::Core.brew} cleanup") ? "yes" : "no"}"
-    details << "AC power only: #{script.include?("/usr/bin/pmset -g ps") ? "yes" : "no"}"
+    details << "Cleanup: #{cleanup}"
+    details << "AC power only: #{ac_power_only}"
     details << "Greedy cask upgrades: yes" if status_script.include?("upgrade --cask -v --greedy")
     details << "GUI sudo prompt: yes" if script.include?("brew_autoupdate_sudo_gui")
     notification_mode = case script[%r{notifier/notify\.sh "\$status" "\$run_log" (\w+)}, 1]
