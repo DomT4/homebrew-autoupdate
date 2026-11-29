@@ -26,6 +26,55 @@ class NotifierTest < Minitest::Test
     assert_includes output, "==> Upgrading 3 outdated packages:"
   end
 
+  def test_reports_upgrades_when_brew_update_was_already_up_to_date
+    log = <<~LOG
+      ==> Updating Homebrew...
+      Already up-to-date.
+      ==> Upgrading awscli
+        2.42.4 -> 2.42.5
+      ==> Upgrading bat
+        0.26.1 -> 0.27.0
+      ==> Upgraded 2 outdated packages
+      awscli 2.42.4 -> 2.42.5
+      bat 0.26.1 -> 0.27.0
+    LOG
+    output, status = summarize(0, log)
+
+    assert_predicate status, :success?
+    assert_includes output, "Upgraded 2 packages: awscli, bat"
+    refute_includes output, "already up-to-date"
+  end
+
+  def test_reports_a_single_upgrade_without_a_summary_line
+    log = <<~LOG
+      ==> Updating Homebrew...
+      Updated 1 tap (homebrew/core).
+      ==> Upgrading bat
+        0.26.1 -> 0.27.0
+    LOG
+    output, status = summarize(0, log)
+
+    assert_predicate status, :success?
+    assert_includes output, "Upgraded 1 package: bat"
+  end
+
+  def test_reports_formula_and_cask_upgrades_together
+    log = <<~LOG
+      ==> Updating Homebrew...
+      Already up-to-date.
+      ==> Upgrading bat
+        0.26.1 -> 0.27.0
+      ==> Upgrading 1 outdated package:
+      firefox 140.0 -> 141.0
+      ==> Upgrading firefox
+        140.0 -> 141.0
+    LOG
+    output, status = summarize(0, log)
+
+    assert_predicate status, :success?
+    assert_includes output, "Upgraded 2 packages: bat, firefox"
+  end
+
   def test_reports_a_generic_success
     output, status = summarize(0, "Updated Homebrew from abc123 to def456.\n")
 
