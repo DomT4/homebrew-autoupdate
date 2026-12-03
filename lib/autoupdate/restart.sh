@@ -20,7 +20,8 @@ BREW_BIN=""
 BREW_SERVICES_LOADED=0
 BREW_SERVICES_LIST=""
 
-expand_tilde() {
+expand_tilde()
+{
   local value="$1"
   case "${value}" in
     \~/*)
@@ -32,7 +33,8 @@ expand_tilde() {
   esac
 }
 
-tsv_field() {
+tsv_field()
+{
   local line="$1"
   local index="$2"
   /usr/bin/awk -F '\t' -v idx="${index}" '{ print $idx }' <<<"${line}"
@@ -40,7 +42,8 @@ tsv_field() {
 
 # Match a UI app specification (app name, Foo.app, /path/to/Foo.app, or bundle ID)
 # against the output of `lsappinfo list`. Prints: pid<TAB>bundle_id<TAB>bundle_path
-find_running_app() {
+find_running_app()
+{
   local target="$1"
   local lsappinfo_output="$2"
   local expanded_target
@@ -51,7 +54,8 @@ find_running_app() {
   TARGET_APP="${expanded_target}" /usr/bin/awk -f "${FIND_APP_AWK}" <<<"${lsappinfo_output}"
 }
 
-snapshot_apps() {
+snapshot_apps()
+{
   local state_file="$1"
   shift
 
@@ -78,14 +82,16 @@ snapshot_apps() {
   done
 }
 
-upgrades_occurred() {
+upgrades_occurred()
+{
   local log_file="$1"
   [[ -n "${log_file}" ]] && [[ -f "${log_file}" ]] || return 1
 
   /usr/bin/awk '{ gsub(/\033\[[0-9;]*[A-Za-z]/, ""); if ($0 ~ /^==> Upgrading /) { found = 1; exit 0 } } END { exit (found ? 0 : 1) }' "${log_file}"
 }
 
-lookup_snapshot_entry() {
+lookup_snapshot_entry()
+{
   local state_file="$1"
   local app="$2"
 
@@ -94,7 +100,8 @@ lookup_snapshot_entry() {
   TARGET_APP="${app}" /usr/bin/awk -F '\t' '$1 == ENVIRON["TARGET_APP"] { printf "%s\t%s\t%s\n", $2, $3, $4; found = 1; exit 0 } END { exit (found ? 0 : 1) }' "${state_file}"
 }
 
-wait_for_app_exit() {
+wait_for_app_exit()
+{
   local app="$1"
   local pid="$2"
 
@@ -128,7 +135,8 @@ wait_for_app_exit() {
   return 1
 }
 
-quit_running_app() {
+quit_running_app()
+{
   local app="$1"
   local pid="$2"
   local bundle_id="$3"
@@ -185,7 +193,8 @@ quit_running_app() {
   return 0
 }
 
-launch_ui_app() {
+launch_ui_app()
+{
   local app="$1"
   local bundle_id="$2"
   local bundle_path="$3"
@@ -206,7 +215,8 @@ launch_ui_app() {
   fi
 }
 
-restart_ui_app() {
+restart_ui_app()
+{
   local app="$1"
   local state_file="$2"
   local only_if_stopped="${3:-0}"
@@ -259,7 +269,8 @@ restart_ui_app() {
   fi
 }
 
-load_brew_services() {
+load_brew_services()
+{
   if [[ "${BREW_SERVICES_LOADED}" -eq 1 ]]
   then
     return 0
@@ -271,7 +282,8 @@ load_brew_services() {
   fi
 }
 
-match_brew_service() {
+match_brew_service()
+{
   local service="$1"
   load_brew_services
   [[ -n "${BREW_SERVICES_LIST}" ]] || return 1
@@ -297,7 +309,8 @@ match_brew_service() {
   return 1
 }
 
-restart_service() {
+restart_service()
+{
   local service="$1"
   local only_if_stopped="${2:-0}"
 
@@ -358,7 +371,8 @@ restart_service() {
   printf "Warning: service '%s' was not found in brew services or launchd; skipping.\n" "${service}" >&2
 }
 
-main() {
+main()
+{
   local action="${1:-}"
   shift || true
 
