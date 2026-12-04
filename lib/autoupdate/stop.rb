@@ -16,7 +16,9 @@ module Autoupdate
   def stop
     check_is_not_already_stopped
 
-    SystemCommand.quiet_system "/bin/launchctl", "unload", Autoupdate::Core.plist
+    unless SystemCommand.quiet_system("/bin/launchctl", "unload", Autoupdate::Core.plist)
+      odie "Failed to unload #{Autoupdate::Core.plist}."
+    end
     puts "Homebrew will no longer autoupdate."
   end
 end
