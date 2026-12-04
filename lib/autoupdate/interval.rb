@@ -52,7 +52,12 @@ module Autoupdate
       ].find { |unit_seconds, _| (seconds % unit_seconds).zero? }
 
       count = seconds / amount
-      "#{count} #{unit}#{"s" if count != 1}"
+      suffix = if count == 1
+        ""
+      else
+        "s"
+      end
+      "#{count} #{unit}#{suffix}"
     end
 
     def invalid_interval_message

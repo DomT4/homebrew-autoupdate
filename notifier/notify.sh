@@ -7,7 +7,7 @@ run_log=${2:?missing run log}
 mode=${3:-always}
 notifier_app=${4:-}
 
-if [[ "${mode}" = "never" ]] || { [[ "${mode}" = "error" ]] && [[ "${status}" -eq 0 ]]; }
+if [[ "${mode}" == "never" ]] || { [[ "${mode}" == "error" ]] && [[ "${status}" -eq 0 ]]; }
 then
   exit 0
 fi
@@ -45,7 +45,7 @@ else
   message=${message:-"See the autoupdate log for details."}
 fi
 
-if [[ "${AUTUPDATE_NOTIFY_PRINT:-0}" = "1" ]]
+if [[ "${AUTUPDATE_NOTIFY_PRINT:-0}" == "1" ]]
 then
   /usr/bin/printf "%s\n%s\n%s\n" "${title}" "${subtitle}" "${message}"
   exit 0

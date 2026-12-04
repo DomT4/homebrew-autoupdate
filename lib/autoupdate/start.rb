@@ -33,6 +33,9 @@ module Autoupdate
       end
     end
 
+    restart_apps = validate_restart_targets(args.restart_apps, :apps)
+    restart_services = validate_restart_targets(args.restart_services, :services)
+
     auto_args = "update"
     # Spacing at start of lines is deliberate. Don't undo.
     if args.upgrade?
@@ -119,12 +122,14 @@ module Autoupdate
           Please run `brew install pinentry-mac` and try again.
         EOS
       end
-      set_env << "\nexport SUDO_ASKPASS='#{Autoupdate::Core.location/"brew_autoupdate_sudo_gui"}'"
+      sudo_askpass_path = Autoupdate::Core.location/"brew_autoupdate_sudo_gui"
+      sudo_icon_path = Autoupdate::Core.location/"notifier/applet.icns"
+      set_env << "\nexport SUDO_ASKPASS='#{sudo_askpass_path}'"
       sudo_gui_script_contents = <<~EOS
         #!/bin/sh
         PATH="#{HOMEBREW_PREFIX}/bin"
         (
-          export PINENTRY_USER_DATA="ICON=#{Autoupdate::Core.location/"notifier/applet.icns"},"
+          export PINENTRY_USER_DATA="ICON=#{sudo_icon_path},"
           printf '%s\\n' \\
             "OPTION allow-external-cache" \\
             "SETOK OK" \\
@@ -161,20 +166,14 @@ module Autoupdate
       "always"
     end
 
-    script_contents = <<~EOS
-      #!/bin/sh
-      #{ac_only.chomp}
-      #{set_env}
-      run_log=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/brew-autoupdate.XXXXXX") || exit 1
-      trap '/bin/rm -f "$run_log"' EXIT
-
-      /bin/date
-      (#{Autoupdate::Core.brew} #{auto_args}) >"$run_log" 2>&1
-      status=$?
-      /bin/cat "$run_log"
-      #{Autoupdate::Notify.command(mode: notify_mode)}
-      exit "$status"
-    EOS
+    script_contents = build_updater_script(
+      ac_only:,
+      set_env:,
+      auto_args:,
+      notify_mode:,
+      restart_apps:,
+      restart_services:,
+    )
     FileUtils.mkpath(Autoupdate::Core.logs)
     FileUtils.mkpath(Autoupdate::Core.location)
 
@@ -300,5 +299,48 @@ module Autoupdate
 
   def shell_export(name, value)
     "export #{name}=#{Shellwords.escape(value)}"
+  end
+
+  def validate_restart_targets(raw_targets, kind)
+    return [] if raw_targets.nil?
+
+    case kind
+    when :apps
+      Autoupdate::Restart.normalize_apps(raw_targets)
+    when :services
+      Autoupdate::Restart.normalize_services(raw_targets)
+    end
+  rescue Autoupdate::Restart::InvalidTargetError => e
+    odie e.message
+  end
+
+  def build_updater_script(ac_only:, set_env:, auto_args:, notify_mode:, restart_apps: [], restart_services: [])
+    lines = [
+      "#!/bin/sh",
+      ac_only.chomp,
+      set_env,
+      'run_log=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/brew-autoupdate.XXXXXX") || exit 1',
+    ]
+
+    if restart_apps.any?
+      lines << 'restart_state=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/brew-autoupdate-restart.XXXXXX") || exit 1'
+      lines << "trap '/bin/rm -f \"$run_log\" \"$restart_state\"' EXIT"
+    else
+      lines << "trap '/bin/rm -f \"$run_log\"' EXIT"
+    end
+
+    lines << ""
+    lines << "/bin/date"
+    lines << Autoupdate::Restart.snapshot_command(apps: restart_apps) if restart_apps.any?
+    lines << "(#{Autoupdate::Core.brew} #{auto_args}) >\"$run_log\" 2>&1"
+    lines << "status=$?"
+    lines << '/bin/cat "$run_log"'
+    if restart_apps.any? || restart_services.any?
+      lines << Autoupdate::Restart.apply_command(apps: restart_apps, services: restart_services)
+    end
+    lines << Autoupdate::Notify.command(mode: notify_mode)
+    lines << 'exit "$status"'
+
+    "#{lines.join("\n")}\n"
   end
 end

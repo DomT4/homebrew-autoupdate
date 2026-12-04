@@ -66,7 +66,7 @@ fi
 /bin/mv "${build_app}" "${output_app}"
 
 if ! /usr/bin/codesign --force --deep --options runtime --sign "${identity}" "${output_app}" ||
-   ! /usr/bin/codesign --verify --deep --strict --verbose=2 "${output_app}"
+  ! /usr/bin/codesign --verify --deep --strict --verbose=2 "${output_app}"
 then
   /bin/rm -rf "${output_app}"
   if [[ -d "${backup_app}" ]]
