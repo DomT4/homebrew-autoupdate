@@ -122,12 +122,14 @@ module Autoupdate
           Please run `brew install pinentry-mac` and try again.
         EOS
       end
-      set_env << "\nexport SUDO_ASKPASS='#{Autoupdate::Core.location/"brew_autoupdate_sudo_gui"}'"
+      sudo_askpass_path = Autoupdate::Core.location/"brew_autoupdate_sudo_gui"
+      sudo_icon_path = Autoupdate::Core.location/"notifier/applet.icns"
+      set_env << "\nexport SUDO_ASKPASS='#{sudo_askpass_path}'"
       sudo_gui_script_contents = <<~EOS
         #!/bin/sh
         PATH="#{HOMEBREW_PREFIX}/bin"
         (
-          export PINENTRY_USER_DATA="ICON=#{Autoupdate::Core.location/"notifier/applet.icns"},"
+          export PINENTRY_USER_DATA="ICON=#{sudo_icon_path},"
           printf '%s\\n' \\
             "OPTION allow-external-cache" \\
             "SETOK OK" \\
