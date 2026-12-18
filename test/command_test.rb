@@ -115,6 +115,20 @@ class CommandTest < Minitest::Test
     assert_match(/Autoupdate is (?:installed|not configured)/, stdout)
   end
 
+  def test_stop_reports_an_unload_failure
+    script = <<~RUBY
+      require_relative "lib/autoupdate"
+      def Utils.popen_read(*) = Autoupdate::Core.name
+      def SystemCommand.quiet_system(*) = false
+      Autoupdate.stop
+    RUBY
+    stdout, stderr, status = Open3.capture3(ENVIRONMENT, BREW, "ruby", "-e", script, chdir: ROOT)
+
+    refute_predicate status, :success?
+    assert_includes stderr, "Failed to unload"
+    refute_includes stdout, "Homebrew will no longer autoupdate."
+  end
+
   def test_version_uses_the_shared_version_file
     stdout, stderr, status = brew_autoupdate("version")
 
