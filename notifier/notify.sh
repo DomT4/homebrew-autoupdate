@@ -17,20 +17,29 @@ then
   title="Homebrew autoupdate completed"
   subtitle="brew-autoupdate"
 
-  if /usr/bin/grep -q "Already up-to-date." "${run_log}"
+  # "Already up-to-date." comes from `brew update` and says nothing about
+  # upgrades, so check for upgraded packages first. Homebrew prints
+  # "==> Upgrading <name>" for each formula and cask it upgrades.
+  upgraded=$(
+    /usr/bin/awk '/^==> Upgrading / && !/^==> Upgrading [0-9]+ outdated packages?:/ {
+      names = names (count++ ? ", " : "") $3
+      plural = count == 1 ? "" : "s"
+    } END { if (count) printf "Upgraded %d package%s: %s", count, plural, names }' "${run_log}"
+  )
+  upgrade_line=$(
+    /usr/bin/awk '/==> Upgrading [0-9]+ outdated packages?:/ { line = $0 } END { print line }' "${run_log}"
+  )
+
+  if [[ -n "${upgraded}" ]]
+  then
+    message=${upgraded}
+  elif [[ -n "${upgrade_line}" ]]
+  then
+    message=${upgrade_line}
+  elif /usr/bin/grep -q "Already up-to-date." "${run_log}"
   then
     message="Homebrew is already up-to-date."
   else
-    upgrade_line=$(
-      /usr/bin/awk '/==> Upgrading [0-9]+ outdated packages?:/ { line = $0 } END { print line }' "${run_log}"
-    )
-  fi
-
-  if [[ -n "${upgrade_line:-}" ]]
-  then
-    message=${upgrade_line}
-  elif [[ -z "${message:-}" ]]
-  then
     message="Homebrew was updated successfully."
   fi
 else
