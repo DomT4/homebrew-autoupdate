@@ -148,7 +148,7 @@ Subcommands:
   -h, --help                       Show this message.
 
 From tap: domt4/autoupdate
-Usage: brew autoupdate start [interval] [options]:
+Usage: autoupdate start [interval] [options]:
     Start autoupdating in the background. The interval defaults to 24 hours and
 accepts seconds or a suffix such as 30m, 12h, or 1d, or a 24-hour clock
 time such as 00:00 to run daily at that specific time.
@@ -177,7 +177,7 @@ time such as 00:00 to run daily at that specific time.
       --no-notify                  Disable autoupdate notifications.
 
 From tap: domt4/autoupdate
-Usage: brew autoupdate logs [options]:
+Usage: autoupdate logs [options]:
     Show output from autoupdate runs.
 
   -d, --debug                      Display any debugging information.
