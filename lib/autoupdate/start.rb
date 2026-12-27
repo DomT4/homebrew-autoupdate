@@ -30,6 +30,8 @@ module Autoupdate
       end
     end
 
+    check_saved_sudo_mode(no_sudo: args.no_sudo?) if args.no_sudo? || args.sudo?
+
     auto_args = "update"
     # Spacing at start of lines is deliberate. Don't undo.
     if args.upgrade?
@@ -46,8 +48,10 @@ module Autoupdate
           if [ -n "$LEAVES" ]; then
             echo "Upgrading leaves packages only..."
             #{Autoupdate::Core.brew} upgrade --no-ask --formula -v $(echo "$LEAVES") || {
+              status=$?
               echo "Warning: Some leaves packages failed to upgrade."
-              # Return 0 to ensure the autoupdate process continues
+              # Report failures in unattended mode, even when a stopped job reuses this helper.
+              if [ "${HOMEBREW_NO_SUDO:-}" = 1 ]; then exit "$status"; fi
               exit 0
             }
           else
@@ -82,7 +86,7 @@ module Autoupdate
       end
 
       if upgrade_casks && !args.only && (HOMEBREW_PREFIX/"Caskroom").exist?
-        if ENV["SUDO_ASKPASS"].nil? && !args.sudo?
+        if ENV["SUDO_ASKPASS"].nil? && !args.sudo? && !args.no_sudo?
           opoo <<~EOS
             Please note if you use Casks that require `sudo` to upgrade,
             you need to use `--sudo` or define a custom `SUDO_ASKPASS`
@@ -119,7 +123,9 @@ module Autoupdate
     set_env << "\n#{shell_export("HOMEBREW_NO_ANALYTICS", env_stats)}" if env_stats
     set_env << "\n#{shell_export("HOMEBREW_CASK_OPTS", env_cask)}" if env_cask
 
-    if args.sudo?
+    if args.no_sudo?
+      set_env << "\nexport HOMEBREW_NO_SUDO=1\nunset SUDO_ASKPASS"
+    elsif args.sudo?
       unless Utils::Path.formula_any_version_installed?("pinentry-mac")
         odie <<~EOS
           `--sudo` requires https://formulae.brew.sh/formula/pinentry-mac to be installed.
@@ -170,6 +176,7 @@ module Autoupdate
       "always"
     end
 
+    sudo_summary = no_sudo_summary if args.no_sudo?
     script_contents = <<~EOS
       #!/bin/sh
       #{ac_only.chomp}
@@ -180,6 +187,7 @@ module Autoupdate
       /bin/date
       (#{Autoupdate::Core.brew} #{auto_args}) >"$run_log" 2>&1
       status=$?
+      #{sudo_summary}
       /bin/cat "$run_log"
       #{Autoupdate::Notify.command(mode: notify_mode)}
       exit "$status"
@@ -305,6 +313,49 @@ module Autoupdate
     else
       puts "#{update_message}."
     end
+  end
+
+  # A stopped job reuses its script, including the previous sudo settings.
+  def check_saved_sudo_mode(no_sudo:)
+    script = Autoupdate::Core.location/"updater"
+    script = Autoupdate::Core.location/"brew_autoupdate" unless script.exist?
+    return unless script.exist?
+    return if sudo_disabled?(script.read) == no_sudo
+
+    odie <<~EOS
+      The saved sudo setting differs from the requested mode.
+      To change it, save any logs you need, run `brew autoupdate delete`, then start again.
+    EOS
+  end
+
+  def sudo_disabled?(script)
+    script.match?(/^export HOMEBREW_NO_SUDO=1$/)
+  end
+
+  # Keep Homebrew's batch handling and exit status. Summarise known diagnostics
+  # at the end of the run log so they also appear in the failure notification.
+  def no_sudo_summary
+    <<~'SH'.chomp
+      if [ "$status" -ne 0 ]; then
+        summary=$(/usr/bin/awk '
+          /sudo is unavailable or (disabled by HOMEBREW_NO_SUDO|HOMEBREW_NO_SUDO is set)/ {
+            blocked = 1
+            sub(/^Error: /, "")
+            if ($1 ~ /^[[:alnum:]][[:alnum:]_.@+\/-]*:$/ && / artifact requires sudo,/) {
+              name = substr($1, 1, length($1) - 1)
+              if (!seen[name]++) names = names (length(names) ? ", " : "") name
+            }
+          }
+          END {
+            if (length(names)) print "Casks requiring sudo: " names
+            if (blocked) print "Homebrew sudo is disabled. Check brew autoupdate logs and retry in Terminal."
+          }
+        ' "$run_log")
+        if [ -n "$summary" ]; then
+          printf '\n%s\n' "$summary" >>"$run_log"
+        fi
+      fi
+    SH
   end
 
   def shell_export(name, value)

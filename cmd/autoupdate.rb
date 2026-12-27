@@ -31,6 +31,7 @@ module Homebrew
             `--leaves-only` upgrades only top-level formulae.
             `--greedy` includes auto-updating casks.
             `--sudo` enables a GUI password prompt for cask upgrades.
+            `--no-sudo` disables Homebrew's use of sudo in the background.
             `--ac-only` skips runs while the Mac is on battery power.
             `--notify-on-error` shows notifications only for failed runs.
             `--no-notify` disables notifications.
@@ -80,6 +81,9 @@ module Homebrew
                  depends_on:  "--upgrade",
                  description: "Open a GUI password prompt when a cask upgrade requires `sudo`. " \
                               "Requires `pinentry-mac` to be installed."
+          switch "--no-sudo",
+                 depends_on:  "--upgrade",
+                 description: "Disable Homebrew's use of sudo in the background. Retry blocked upgrades in Terminal."
           switch "--leaves-only",
                  depends_on:  "--upgrade",
                  description: "Upgrade only top-level formulae that are not dependencies."
@@ -93,6 +97,7 @@ module Homebrew
           switch "--no-notify",
                  description: "Disable autoupdate notifications."
 
+          conflicts "--sudo", "--no-sudo"
           conflicts "--only", "--leaves-only"
           conflicts "--notify-on-error", "--no-notify"
           named_args max: 1
