@@ -19,6 +19,7 @@ class CommandTest < Minitest::Test
     stdout, stderr, status = brew_autoupdate("--help")
 
     assert_predicate status, :success?, stderr
+    assert_includes stdout, "Usage: brew autoupdate subcommand"
     assert_includes stdout, "Subcommands:"
     assert_includes stdout, "start:"
     assert_includes stdout, "status:"
@@ -57,6 +58,15 @@ class CommandTest < Minitest::Test
     assert_includes stdout, "--follow"
     assert_includes stdout, "--lines"
     refute_includes stdout, "--upgrade"
+  end
+
+  def test_help_for_subcommands_without_options_shows_full_invocation
+    %w[stop delete status version].each do |subcommand|
+      stdout, stderr, status = brew_autoupdate(subcommand, "--help")
+
+      assert_predicate status, :success?, stderr
+      assert_includes stdout, "Usage: brew autoupdate #{subcommand}"
+    end
   end
 
   def test_options_are_rejected_for_the_wrong_subcommand
