@@ -71,7 +71,7 @@ module Homebrew
                  description: "Upgrade casks only, unless `--formula` is also passed. Defaults to both types."
           switch "--greedy",
                  depends_on:  "--upgrade",
-                 description: "Include auto-updating casks when upgrading. Cannot be combined with `--formula`."
+                 description: "Include auto-updating casks when upgrading. Requires casks to be selected."
           switch "--cleanup",
                  description: "Automatically clean Homebrew's cache and logs."
           switch "--immediate",
@@ -93,7 +93,6 @@ module Homebrew
           switch "--no-notify",
                  description: "Disable autoupdate notifications."
 
-          conflicts "--formula", "--greedy"
           conflicts "--only", "--leaves-only"
           conflicts "--notify-on-error", "--no-notify"
           named_args max: 1
@@ -161,6 +160,10 @@ module Homebrew
         case subcommand
         when :start
           raise UsageError, "`--only` cannot be passed without `--upgrade`." if args.only && !args.upgrade?
+
+          if args.formula? && !args.cask? && args.greedy?
+            raise UsageError, "`--greedy` requires cask upgrades. Omit `--formula` or also pass `--cask`."
+          end
 
           if args.cask? && !args.formula? && args.leaves_only?
             raise UsageError, "`--leaves-only` requires formula upgrades; omit `--cask` or also pass `--formula`."

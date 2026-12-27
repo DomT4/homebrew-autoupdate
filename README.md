@@ -69,9 +69,9 @@ brew autoupdate start 24h --upgrade --formula
 brew autoupdate start 24h --upgrade --cask
 ```
 
-`--greedy` targets casks and cannot be combined with `--formula`, including
-when both `--formula` and `--cask` are passed. It remains available with
-`--cask` or the default package selection.
+`--greedy` includes auto-updating casks. It works with the default selection,
+with `--cask` alone, or with both selectors. Formula-only upgrades reject
+`--greedy`.
 
 Passing both flags explicitly selects both types. Both flags require
 `--upgrade`; plain `brew autoupdate start` still only runs `brew update`.
@@ -190,7 +190,7 @@ time such as 00:00 to run daily at that specific time.
       --cask                       Upgrade casks only, unless --formula is
                                    also passed. Defaults to both types.
       --greedy                     Include auto-updating casks when upgrading.
-                                   Cannot be combined with --formula.
+                                   Requires casks to be selected.
       --cleanup                    Automatically clean Homebrew's cache and
                                    logs.
       --immediate                  Run immediately and on login instead of

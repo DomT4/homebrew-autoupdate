@@ -316,24 +316,26 @@ class CommandTest < Minitest::Test
     end
   end
 
-  def test_greedy_without_type_selectors_preserves_default_upgrades
-    assert_updater_calls %w[--upgrade --greedy],
-                         ["update", "upgrade --no-ask --formula -v", "upgrade --no-ask --cask -v --greedy"],
-                         "formulae and casks"
-  end
-
-  def test_greedy_conflicts_with_formula_selection
-    [%w[--formula], %w[--formula --cask]].each do |options|
-      output, status = brew_autoupdate_error("start", "--upgrade", "--greedy", *options)
-      refute_predicate status, :success?
-      assert_includes output, "Options --formula and --greedy are mutually exclusive."
+  def test_greedy_upgrades_casks_with_default_or_explicit_both_types
+    [[], %w[--formula --cask], %w[--cask --formula]].each do |options|
+      assert_updater_calls ["--upgrade", "--greedy", *options],
+                           ["update", "upgrade --no-ask --formula -v", "upgrade --no-ask --cask -v --greedy"],
+                           "formulae and casks"
     end
   end
 
-  def test_greedy_remains_supported_for_default_and_cask_package_lists
-    [[], %w[--cask]].each do |options|
-      flag = options.empty? ? "" : " --cask"
-      type = options.empty? ? "packages" : "casks"
+  def test_greedy_rejects_formula_only_upgrades
+    output, status = brew_autoupdate_error("start", "--upgrade", "--formula", "--greedy")
+    refute_predicate status, :success?
+    assert_includes output, "`--greedy` requires cask upgrades"
+  end
+
+  def test_greedy_with_package_lists_that_include_casks
+    [
+      [[], "", "packages"],
+      [%w[--cask], " --cask", "casks"],
+      [%w[--formula --cask], "", "packages"],
+    ].each do |options, flag, type|
       assert_updater_calls ["--upgrade", "--only=firefox", "--greedy", *options],
                            ["update", "upgrade --no-ask#{flag} -v --greedy firefox"],
                            "selected #{type} (firefox)"
@@ -433,6 +435,7 @@ class CommandTest < Minitest::Test
       )
       assert_predicate status, :success?, "#{stdout}\n#{stderr}"
       assert_includes stdout, "Upgrade: #{summary}\n"
+      assert_equal expected.any? { |call| call.include?("--greedy") }, stdout.include?("Greedy cask upgrades: yes")
       if summary.end_with?("formulae only")
         refute_includes stderr, "Casks that require"
       end
