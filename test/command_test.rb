@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "fileutils"
 require "open3"
+require "tmpdir"
 
 class CommandTest < Minitest::Test
   ROOT = File.expand_path("..", __dir__).freeze
@@ -125,18 +127,75 @@ class CommandTest < Minitest::Test
     assert_match(/Autoupdate is (?:installed|not configured)/, stdout)
   end
 
+  def test_start_reports_a_failed_or_ineffective_load
+    [[:stopped, :load_failed], [:stopped, :load, :stopped]].each do |steps|
+      stdout, stderr, status = run_with_launchctl("start", *steps)
+
+      refute_predicate status, :success?
+      assert_includes stderr, "Failed to load"
+      refute_includes stdout, "Homebrew will now automatically update"
+    end
+  end
+
+  def test_start_reports_success_after_loading
+    stdout, stderr, status = run_with_launchctl("start", :stopped, :load, :loaded)
+
+    assert_predicate status, :success?, stderr
+    assert_includes stdout, "Homebrew will now automatically update"
+  end
+
   def test_stop_reports_an_unload_failure
-    script = <<~RUBY
-      require_relative "lib/autoupdate"
-      def Utils.popen_read(*) = Autoupdate::Core.name
-      def SystemCommand.quiet_system(*) = false
-      Autoupdate.stop
-    RUBY
-    stdout, stderr, status = Open3.capture3(ENVIRONMENT, BREW, "ruby", "-e", script, chdir: ROOT)
+    [[:loaded, :unload_failed], [:loaded, :unload, :loaded]].each do |steps|
+      stdout, stderr, status = run_with_launchctl("stop", *steps)
+
+      refute_predicate status, :success?
+      assert_includes stderr, "Failed to unload"
+      refute_includes stdout, "Homebrew will no longer autoupdate."
+    end
+  end
+
+  def test_stop_rejects_an_already_stopped_agent
+    stdout, stderr, status = run_with_launchctl("stop", :stopped)
 
     refute_predicate status, :success?
-    assert_includes stderr, "Failed to unload"
+    assert_includes stderr, "Autoupdate is not currently running"
     refute_includes stdout, "Homebrew will no longer autoupdate."
+  end
+
+  def test_stop_keeps_configuration_and_logs
+    stdout, stderr, status = run_with_launchctl("stop", :loaded, :unload, :stopped)
+
+    assert_predicate status, :success?, stderr
+    assert_includes stdout, "Homebrew will no longer autoupdate."
+  end
+
+  def test_delete_preserves_files_if_unload_fails_or_agent_remains_loaded
+    [[:loaded, :unload_failed], [:loaded, :unload, :loaded]].each do |steps|
+      stdout, stderr, status = run_with_launchctl("delete", *steps)
+
+      refute_predicate status, :success?
+      assert_includes stderr, "Failed to unload"
+      refute_includes stdout, "the plist has been deleted"
+    end
+  end
+
+  def test_delete_preserves_files_if_launchctl_cannot_list_jobs
+    [[:list_failed], [:loaded, :unload, :list_failed]].each do |steps|
+      stdout, stderr, status = run_with_launchctl("delete", *steps)
+
+      refute_predicate status, :success?
+      assert_includes stderr, "Failed to check"
+      refute_includes stdout, "the plist has been deleted"
+    end
+  end
+
+  def test_delete_cleans_up_after_unloading_or_if_already_stopped
+    [[:loaded, :unload, :stopped], [:stopped]].each do |steps|
+      stdout, stderr, status = run_with_launchctl("delete", *steps, deleted: true)
+
+      assert_predicate status, :success?, stderr
+      assert_includes stdout, "the plist has been deleted"
+    end
   end
 
   def test_version_uses_the_shared_version_file
@@ -178,6 +237,66 @@ class CommandTest < Minitest::Test
   end
 
   private
+
+  # Exercise the real command and cleanup paths in a temporary home. Each step
+  # describes a launchctl response, so an unexpected load or unload fails the test.
+  def run_with_launchctl(command, *steps, deleted: false)
+    Dir.mktmpdir do |home|
+      library = File.join(home, "Library")
+      label = "com.github.domt4.homebrew-autoupdate.test"
+      files = [
+        File.join(library, "LaunchAgents", "#{label}.plist"),
+        File.join(library, "Application Support", label, "brew_autoupdate"),
+        File.join(library, "Logs", label, "#{label}.out"),
+        File.join(library, "Logs", "#{label}.out"),
+      ]
+      files.each do |path|
+        FileUtils.mkdir_p(File.dirname(path))
+        File.write(path, "original") if command != "start"
+      end
+
+      script = <<~RUBY
+        require_relative "cmd/autoupdate"
+        require_relative "lib/autoupdate"
+        ENV["HOME"] = #{home.inspect}
+        Autoupdate::Core.define_singleton_method(:name) { #{label.inspect} }
+        steps = #{steps.inspect}
+        result = Struct.new(:success?, :stdout)
+        SystemCommand.define_singleton_method(:run) do |executable, args:|
+          raise "Unexpected executable" unless executable == "/bin/launchctl"
+
+          step = steps.shift
+          case args
+          when ["list"]
+            next result.new(false, "") if step == :list_failed
+            raise "Unexpected list" unless [:loaded, :stopped].include?(step)
+            label = Autoupdate::Core.name
+            label += ".other" if step == :stopped
+            result.new(true, "-\\t0\\t" + label + "\\n")
+          when ["load", Autoupdate::Core.plist], ["unload", Autoupdate::Core.plist]
+            action = args.first
+            raise "Unexpected action" unless [action, action + "_failed"].include?(step.to_s)
+            result.new(step.to_s == action, "")
+          else
+            raise "Unexpected launchctl arguments"
+          end
+        end
+        Homebrew::Cmd::Autoupdate.new([#{command.inspect}]).run
+        raise "Missing launchctl calls" unless steps.empty?
+      RUBY
+      output = Open3.capture3(ENVIRONMENT, BREW, "ruby", "-e", script, chdir: ROOT)
+      if command != "start"
+        files.each do |path|
+          if deleted
+            refute File.exist?(path), "Expected #{path} to be deleted"
+          else
+            assert_equal "original", File.read(path)
+          end
+        end
+      end
+      output
+    end
+  end
 
   def brew_autoupdate(*arguments)
     Open3.capture3(
