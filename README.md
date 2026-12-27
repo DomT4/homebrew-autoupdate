@@ -58,6 +58,28 @@ Also, it will clean up every old version and left-over files.
 
 Casks that have built-in auto-updates enabled by default will not be upgraded.
 
+### Leave administrator approval for Terminal
+
+```sh
+brew autoupdate start 12h --upgrade --no-sudo --notify-on-error
+```
+
+Omitting `--sudo` leaves Homebrew free to request administrator approval.
+Use `--no-sudo` to disable Homebrew's use of sudo for the scheduled job.
+It requires `--upgrade` and conflicts with `--sudo`. The updater sets
+`HOMEBREW_NO_SUDO=1` and clears `SUDO_ASKPASS` without changing your shell.
+Third-party installers can still request privileges independently.
+
+If an upgrade fails, the run reports the failure and skips `--cleanup`.
+Other packages may still upgrade. When Homebrew identifies casks that
+require sudo, the updater lists them at the end of the run log and in
+any failure notification. Check `brew autoupdate logs` and retry each
+affected cask in Terminal with `brew upgrade --cask NAME`.
+
+Check `brew autoupdate status` for `Homebrew sudo: disabled`. A stopped job
+retains its previous settings. To change them, save any logs you need,
+run `brew autoupdate delete` and start again with your preferred options.
+
 ### Choose which package types to upgrade
 
 With `--upgrade`, both formulae and casks are upgraded by default. Pass
@@ -139,6 +161,7 @@ Common start options:
   --leaves-only upgrades only top-level formulae.
   --greedy includes auto-updating casks.
   --sudo enables a GUI password prompt for cask upgrades.
+  --no-sudo disables Homebrew's use of sudo in the background.
   --ac-only skips runs while the Mac is on battery power.
   --notify-on-error shows notifications only for failed runs.
   --no-notify disables notifications.
@@ -198,6 +221,9 @@ time such as 00:00 to run daily at that specific time.
       --sudo                       Open a GUI password prompt when a cask
                                    upgrade requires sudo. Requires
                                    pinentry-mac to be installed.
+      --no-sudo                    Disable Homebrew's use of sudo in the
+                                   background. Retry blocked upgrades in
+                                   Terminal.
       --leaves-only                Upgrade only top-level formulae that are not
                                    dependencies.
       --only                       Upgrade only these formulae and/or casks

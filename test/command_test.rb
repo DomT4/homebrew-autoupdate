@@ -16,6 +16,7 @@ class CommandTest < Minitest::Test
     "HOMEBREW_NO_INSTALL_FROM_API" => "1",
     "HOMEBREW_NO_COLOR"            => "1",
     "LC_ALL"                       => "C",
+    "SUDO_ASKPASS"                 => nil,
   }.freeze
   VERSION = File.read(File.join(ROOT, "VERSION")).strip.freeze
 
@@ -29,7 +30,6 @@ class CommandTest < Minitest::Test
     Pathname.prepend(Module.new do
       define_method(:exist?) { to_s == caskroom ? has_casks == "true" : super() }
     end)
-    ENV.delete("SUDO_ASKPASS")
     Autoupdate::Core.define_singleton_method(:location) { directory/"config" }
     Autoupdate::Core.define_singleton_method(:logs) { (directory/"logs").to_s }
     Autoupdate::Core.define_singleton_method(:fallback_logs) { directory.to_s }
@@ -54,6 +54,7 @@ class CommandTest < Minitest::Test
     assert_includes stdout, "brew autoupdate start 12h --upgrade --cleanup --immediate"
     assert_includes stdout, "--only=wget,node,firefox"
     assert_includes stdout, "brew autoupdate logs --follow"
+    assert_includes stdout, "--no-sudo"
     assert_includes stdout, "brew autoupdate start --help"
   end
 
@@ -66,6 +67,7 @@ class CommandTest < Minitest::Test
     assert_includes stdout, "--formula"
     assert_includes stdout, "--cask"
     assert_includes stdout, "--cleanup"
+    assert_includes stdout, "--no-sudo"
     assert_includes stdout, "--notify-on-error"
     assert_includes stdout, "--no-notify"
     refute_includes stdout, "--follow"
@@ -261,6 +263,155 @@ class CommandTest < Minitest::Test
 
     assert_includes source, "!sudo_gui_script.exist? || sudo_gui_script.read != sudo_gui_script_contents"
     assert_includes source, "sudo_gui_script.atomic_write(sudo_gui_script_contents)"
+  end
+
+  def test_no_sudo_requires_upgrade_and_conflicts_with_sudo
+    output, status = brew_autoupdate_error("start", "--no-sudo")
+    refute_predicate status, :success?
+    assert_includes output, "`--no-sudo` cannot be passed without `--upgrade`."
+
+    output, status = brew_autoupdate_error("start", "--upgrade", "--sudo", "--no-sudo")
+    refute_predicate status, :success?
+    assert_includes output, "Options --sudo and --no-sudo are mutually exclusive."
+  end
+
+  def test_no_sudo_disables_askpass_and_reports_only_blocked_upgrades
+    Dir.mktmpdir do |temp|
+      directory = Pathname.new(temp)
+      brew = directory/"fake-brew"
+      brew.write <<~SH
+        #!/bin/sh
+        [ "$HOMEBREW_NO_SUDO" = 1 ] && [ -z "${SUDO_ASKPASS+x}" ] || exit 99
+        echo "$*"
+        if [ "$1" = upgrade ] && [ -n "$FAILURE" ]; then
+          echo "$FAILURE" >&2
+          exit 17
+        fi
+      SH
+      brew.chmod 0755
+      stdout, stderr, status = Open3.capture3(
+        ENVIRONMENT.merge("SUDO_ASKPASS" => "/test/askpass"), BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT,
+        temp, "true", "start", "--upgrade", "--cask", "--no-sudo", "--cleanup"
+      )
+      assert_predicate status, :success?, stderr
+      assert_includes stdout, "Homebrew sudo: disabled"
+      refute_includes stderr, "Casks that require"
+      script = directory/"config/brew_autoupdate"
+      refute_includes script.read, "/test/askpass"
+      refute_predicate directory/"config/brew_autoupdate_sudo_gui", :exist?
+
+      env = { "SUDO_ASKPASS" => "/inherited/helper", "HOMEBREW_NO_SUDO" => nil, "FAILURE" => nil }
+      stdout, stderr, status = Open3.capture3(env, script.to_s)
+      assert_predicate status, :success?, stderr
+      assert_includes stdout, "upgrade --no-ask --cask -v\ncleanup"
+
+      ["sudo is unavailable or HOMEBREW_NO_SUDO is set.",
+       "sudo is unavailable or disabled by HOMEBREW_NO_SUDO.",
+       "Download failed"].each do |failure|
+        stdout, _, status = Open3.capture3(env.merge("FAILURE" => failure), script.to_s)
+        assert_equal 17, status.exitstatus
+        assert_includes stdout, failure
+        assert_equal failure.start_with?("sudo"), stdout.include?("retry in Terminal")
+        refute_includes stdout, "cleanup"
+        assert_equal 1, stdout.lines.grep(/^upgrade /).length
+      end
+    end
+  end
+
+  def test_no_sudo_summarises_identified_casks_once_for_a_mixed_batch
+    Dir.mktmpdir do |temp|
+      directory = Pathname.new(temp)
+      brew = directory/"fake-brew"
+      brew.write <<~SH
+        #!/bin/sh
+        echo "$*"
+        if [ "$3" = --cask ]; then
+          for name in first second first; do
+            echo "Error: $name: The pkg artifact requires sudo, but sudo is unavailable or HOMEBREW_NO_SUDO is set." >&2
+          done
+          echo "==> Upgrading unrelated"
+          exit 1
+        fi
+      SH
+      brew.chmod 0755
+      _, stderr, status = Open3.capture3(
+        ENVIRONMENT, BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT,
+        temp, "true", "start", "--upgrade", "--greedy", "--no-sudo", "--cleanup"
+      )
+      assert_predicate status, :success?, stderr
+      refute_includes stderr, "Casks that require"
+      stdout, _, status = Open3.capture3((directory/"config/brew_autoupdate").to_s)
+      assert_equal 1, status.exitstatus
+      assert_includes stdout, "upgrade --no-ask --formula -v\nupgrade --no-ask --cask -v --greedy"
+      assert_includes stdout, "==> Upgrading unrelated"
+      assert_equal ["Casks requiring sudo: first, second"], stdout.lines(chomp: true).grep(/^Casks requiring sudo:/)
+      assert_includes stdout.lines.last, "retry in Terminal"
+      refute_includes stdout, "cleanup"
+    end
+  end
+
+  def test_no_sudo_propagates_leaves_failures
+    Dir.mktmpdir do |temp|
+      directory = Pathname.new(temp)
+      brew = directory/"fake-brew"
+      brew.write <<~SH
+        #!/bin/sh
+        case "$1" in
+          leaves) echo wget ;;
+          upgrade) echo 'sudo is unavailable or disabled by HOMEBREW_NO_SUDO.' >&2; exit 23 ;;
+          cleanup) echo cleanup ;;
+        esac
+      SH
+      brew.chmod 0755
+      _, stderr, status = Open3.capture3(
+        ENVIRONMENT, BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT,
+        temp, "true", "start", "--upgrade", "--formula", "--leaves-only", "--no-sudo", "--cleanup"
+      )
+      assert_predicate status, :success?, stderr
+      stdout, _, status = Open3.capture3((directory/"config/brew_autoupdate").to_s)
+      assert_equal 23, status.exitstatus
+      assert_includes stdout, "retry in Terminal"
+      refute_includes stdout, "cleanup"
+    end
+  end
+
+  def test_changing_no_sudo_on_a_stopped_job_requires_reconfiguration
+    [["export SUDO_ASKPASS=/saved/helper", "--no-sudo"],
+     ["export HOMEBREW_NO_SUDO=1", "--sudo"]].each do |saved, option|
+      Dir.mktmpdir do |temp|
+        directory = Pathname.new(temp)
+        (directory/"config").mkpath
+        script = directory/"config/brew_autoupdate"
+        script.write saved
+        _, stderr, status = Open3.capture3(
+          ENVIRONMENT, BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT,
+          temp, "true", "start", "--upgrade", option
+        )
+        refute_predicate status, :success?
+        assert_includes stderr, "The saved sudo setting differs"
+        assert_equal saved, script.read
+        refute_predicate directory/"agent.plist", :exist?
+      end
+    end
+  end
+
+  def test_no_sudo_is_opt_in_and_survives_a_restart
+    [[], ["--no-sudo"]].each do |options|
+      Dir.mktmpdir do |temp|
+        script = Pathname.new(temp)/"config/brew_autoupdate"
+        command = [BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT, temp, "true", "start"]
+        env = ENVIRONMENT.merge("SUDO_ASKPASS" => "/custom/helper")
+        _, stderr, status = Open3.capture3(env, *command, "--upgrade", "--only=wget", *options)
+        assert_predicate status, :success?, stderr
+        saved = script.read
+        assert_equal options.empty?, saved.include?("export SUDO_ASKPASS=/custom/helper")
+        assert_equal options.any?, saved.include?("export HOMEBREW_NO_SUDO=1")
+        stdout, stderr, status = Open3.capture3(ENVIRONMENT, *command)
+        assert_predicate status, :success?, stderr
+        assert_equal saved, script.read
+        assert_equal options.any?, stdout.include?("Homebrew sudo: disabled")
+      end
+    end
   end
 
   def test_package_type_options_require_upgrade
