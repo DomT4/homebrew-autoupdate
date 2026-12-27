@@ -53,7 +53,7 @@ module Homebrew
 
         subcommand "start" do
           usage_banner <<~EOS
-            `autoupdate start` [<interval>] [<options>]:
+            `brew autoupdate start` [<interval>] [<options>]:
             Start autoupdating in the background.
             The interval defaults to 24 hours and accepts seconds or a suffix such as
             `30m`, `12h`, or `1d`, or a 24-hour clock time such as `00:00` to run daily
@@ -93,7 +93,7 @@ module Homebrew
 
         subcommand "stop" do
           usage_banner <<~EOS
-            `autoupdate stop`:
+            `brew autoupdate stop`:
             Stop autoupdating while retaining the launch agent, configuration, and logs.
           EOS
           named_args :none
@@ -101,7 +101,7 @@ module Homebrew
 
         subcommand "delete" do
           usage_banner <<~EOS
-            `autoupdate delete`:
+            `brew autoupdate delete`:
             Stop autoupdating and delete its launch agent, configuration, and logs.
           EOS
           named_args :none
@@ -109,7 +109,7 @@ module Homebrew
 
         subcommand "status" do
           usage_banner <<~EOS
-            `autoupdate status`:
+            `brew autoupdate status`:
             Show whether autoupdate is running and describe its installed configuration.
           EOS
           named_args :none
@@ -117,7 +117,7 @@ module Homebrew
 
         subcommand "version" do
           usage_banner <<~EOS
-            `autoupdate version`:
+            `brew autoupdate version`:
             Show this tool's current version and a short changelog.
           EOS
           named_args :none
@@ -125,7 +125,7 @@ module Homebrew
 
         subcommand "logs" do
           usage_banner <<~EOS
-            `autoupdate logs` [<options>]:
+            `brew autoupdate logs` [<options>]:
             Show output from autoupdate runs.
           EOS
 
