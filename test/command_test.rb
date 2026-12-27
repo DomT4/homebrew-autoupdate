@@ -1,15 +1,25 @@
 # frozen_string_literal: true
 
+require "json"
 require "minitest/autorun"
 require "fileutils"
 require "open3"
 # Required for standalone tests on Ruby 3.4.
 require "pathname" # rubocop:disable Lint/RedundantRequireStatement
+require "shellwords"
 require "tmpdir"
 
 class CommandTest < Minitest::Test
   ROOT = File.expand_path("..", __dir__).freeze
-  BREW = ENV.fetch("HOMEBREW_BREW_FILE", "brew").freeze
+  BREW = ENV.fetch("HOMEBREW_BREW_FILE") do
+    directory = ENV.fetch("PATH").split(File::PATH_SEPARATOR).find do |dir|
+      path = File.join(dir, "brew")
+      File.file?(path) && File.executable?(path)
+    end
+    raise "Homebrew executable not found in PATH" unless directory
+
+    File.expand_path("brew", directory)
+  end.freeze
   ENVIRONMENT = {
     "HOMEBREW_NO_ANALYTICS"        => "1",
     "HOMEBREW_NO_AUTO_UPDATE"      => "1",
@@ -17,15 +27,21 @@ class CommandTest < Minitest::Test
     "HOMEBREW_NO_COLOR"            => "1",
     "LC_ALL"                       => "C",
     "SUDO_ASKPASS"                 => nil,
+    "HOMEBREW_NO_SUDO"             => nil,
   }.freeze
   VERSION = File.read(File.join(ROOT, "VERSION")).strip.freeze
 
   GENERATE_UPDATER = <<~RUBY
     require "abstract_command"
-    root, temporary_directory, has_casks = ARGV.shift(3)
+    require "json"
+    root, temporary_directory, has_casks, environment = ARGV.shift(4)
     require File.join(root, "cmd/autoupdate")
     require File.join(root, "lib/autoupdate")
     directory = Pathname.new(temporary_directory)
+    # Set test preferences after brew has sanitised its environment.
+    preferences = JSON.parse(environment)
+    preferences.each { |name, value| ENV[name] = value }
+    ENV["HOMEBREW_USER_SET_VARS"] = preferences.keys.join(" ")
     caskroom = (HOMEBREW_PREFIX/"Caskroom").to_s
     Pathname.prepend(Module.new do
       define_method(:exist?) { to_s == caskroom ? has_casks == "true" : super() }
@@ -289,9 +305,8 @@ class CommandTest < Minitest::Test
         fi
       SH
       brew.chmod 0755
-      stdout, stderr, status = Open3.capture3(
-        ENVIRONMENT.merge("SUDO_ASKPASS" => "/test/askpass"), BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT,
-        temp, "true", "start", "--upgrade", "--cask", "--no-sudo", "--cleanup"
+      stdout, stderr, status = generate_updater(
+        directory, "--upgrade", "--cask", "--no-sudo", "--cleanup", environment: { "SUDO_ASKPASS" => "/test/askpass" }
       )
       assert_predicate status, :success?, stderr
       assert_includes stdout, "Homebrew sudo: disabled"
@@ -334,10 +349,7 @@ class CommandTest < Minitest::Test
         fi
       SH
       brew.chmod 0755
-      _, stderr, status = Open3.capture3(
-        ENVIRONMENT, BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT,
-        temp, "true", "start", "--upgrade", "--greedy", "--no-sudo", "--cleanup"
-      )
+      _, stderr, status = generate_updater(directory, "--upgrade", "--greedy", "--no-sudo", "--cleanup")
       assert_predicate status, :success?, stderr
       refute_includes stderr, "Casks that require"
       stdout, _, status = Open3.capture3((directory/"config/brew_autoupdate").to_s)
@@ -363,9 +375,8 @@ class CommandTest < Minitest::Test
         esac
       SH
       brew.chmod 0755
-      _, stderr, status = Open3.capture3(
-        ENVIRONMENT, BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT,
-        temp, "true", "start", "--upgrade", "--formula", "--leaves-only", "--no-sudo", "--cleanup"
+      _, stderr, status = generate_updater(
+        directory, "--upgrade", "--formula", "--leaves-only", "--no-sudo", "--cleanup"
       )
       assert_predicate status, :success?, stderr
       stdout, _, status = Open3.capture3((directory/"config/brew_autoupdate").to_s)
@@ -383,10 +394,7 @@ class CommandTest < Minitest::Test
         (directory/"config").mkpath
         script = directory/"config/brew_autoupdate"
         script.write saved
-        _, stderr, status = Open3.capture3(
-          ENVIRONMENT, BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT,
-          temp, "true", "start", "--upgrade", option
-        )
+        _, stderr, status = generate_updater(directory, "--upgrade", option)
         refute_predicate status, :success?
         assert_includes stderr, "The saved sudo setting differs"
         assert_equal saved, script.read
@@ -399,14 +407,14 @@ class CommandTest < Minitest::Test
     [[], ["--no-sudo"]].each do |options|
       Dir.mktmpdir do |temp|
         script = Pathname.new(temp)/"config/brew_autoupdate"
-        command = [BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT, temp, "true", "start"]
-        env = ENVIRONMENT.merge("SUDO_ASKPASS" => "/custom/helper")
-        _, stderr, status = Open3.capture3(env, *command, "--upgrade", "--only=wget", *options)
+        _, stderr, status = generate_updater(
+          temp, "--upgrade", "--only=wget", *options, environment: { "SUDO_ASKPASS" => "/custom/helper" }
+        )
         assert_predicate status, :success?, stderr
         saved = script.read
         assert_equal options.empty?, saved.include?("export SUDO_ASKPASS=/custom/helper")
         assert_equal options.any?, saved.include?("export HOMEBREW_NO_SUDO=1")
-        stdout, stderr, status = Open3.capture3(ENVIRONMENT, *command)
+        stdout, stderr, status = generate_updater(temp)
         assert_predicate status, :success?, stderr
         assert_equal saved, script.read
         assert_equal options.any?, stdout.include?("Homebrew sudo: disabled")
@@ -507,7 +515,210 @@ class CommandTest < Minitest::Test
     assert_includes output, "`--leaves-only` requires formula upgrades"
   end
 
+  def test_generated_updater_preserves_homebrew_preferences
+    environment = {
+      "HOMEBREW_AUTO_UPDATE_SECS"              => "86400",
+      "HOMEBREW_NO_UPDATE_REPORT_NEW"          => "1",
+      "HOMEBREW_NO_ANALYTICS"                  => "1",
+      "HOMEBREW_CLEANUP_MAX_AGE_DAYS"          => "30",
+      "HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS" => "1",
+      "HOMEBREW_API_AUTO_UPDATE_SECS"          => "900",
+      "HOMEBREW_AUTO_UPDATE_QUIET"             => "1",
+      "HOMEBREW_NO_AUTOREMOVE"                 => "1",
+      "HOMEBREW_NO_INSTALL_CLEANUP"            => "1",
+      "HOMEBREW_NO_CLEANUP_FORMULAE"           => "node,python",
+      "HOMEBREW_CLEANUP_PERIODIC_FULL_DAYS"    => "7",
+      "HOMEBREW_NO_UPGRADE_QUIT_CASKS"         => "1",
+      "HOMEBREW_UPGRADE_GREEDY_CASKS"          => "iterm2,obsidian",
+      "HOMEBREW_CASK_OPTS"                     => "--appdir=/Applications",
+      "HOMEBREW_DOWNLOAD_CONCURRENCY"          => "2",
+      "HOMEBREW_CURL_RETRIES"                  => "5",
+      "HOMEBREW_NO_INSECURE_REDIRECT"          => "1",
+      "HOMEBREW_VERIFY_ATTESTATIONS"           => "1",
+      "HOMEBREW_NO_SUDO"                       => "1",
+      "HOMEBREW_LOCK_CONTEXT"                  => "scheduled updater",
+      "http_proxy"                             => "http://127.0.0.1:8080",
+      "https_proxy"                            => "http://127.0.0.1:8080",
+      "all_proxy"                              => "socks5://127.0.0.1:1080",
+      "ftp_proxy"                              => "http://127.0.0.1:8080",
+      "no_proxy"                               => "localhost,127.0.0.1",
+    }
+    with_updater(environment: environment) do |directory, _|
+      (directory/"fake-brew").write "#!/bin/sh\n/usr/bin/env\n"
+      # A LaunchAgent starts without the preferences exported by the user's shell.
+      absent_environment = environment.transform_values { nil }
+      stdout, stderr, status = Open3.capture3(absent_environment, (directory/"config/brew_autoupdate").to_s)
+      assert_predicate status, :success?, stderr
+      actual = stdout.lines(chomp: true).each_with_object({}) do |line, values|
+        name, value = line.split("=", 2)
+        values[name] = value if environment.key?(name)
+      end
+      assert_equal environment, actual
+    end
+  end
+
+  def test_saved_cask_preferences_keep_explicit_upgrade_and_cleanup_options
+    environment = {
+      "HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS" => "1",
+      "HOMEBREW_NO_UPGRADE_QUIT_CASKS"         => "1",
+      "HOMEBREW_NO_INSTALL_CLEANUP"            => "1",
+    }
+    with_updater("--upgrade", "--cask", "--greedy", "--cleanup", environment: environment) do |directory, _|
+      (directory/"fake-brew").write <<~SH
+        #!/bin/sh
+        [ "$HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS" = 1 ] || exit 91
+        [ "$HOMEBREW_NO_UPGRADE_QUIT_CASKS" = 1 ] || exit 92
+        [ "$HOMEBREW_NO_INSTALL_CLEANUP" = 1 ] || exit 93
+        echo "$*"
+      SH
+      stdout, stderr, status = Open3.capture3(
+        environment.transform_values { nil }, (directory/"config/brew_autoupdate").to_s
+      )
+      assert_predicate status, :success?, stderr
+      assert_equal ["update", "upgrade --no-ask --cask -v --greedy", "cleanup"], stdout.lines(chomp: true).drop(1)
+    end
+  end
+
+  def test_exported_no_sudo_uses_the_same_policy_as_the_switch
+    environment = { "HOMEBREW_NO_SUDO" => "1", "SUDO_ASKPASS" => "/custom/helper" }
+    [[], ["--no-sudo"]].each do |options|
+      with_updater("--upgrade", *options, environment: environment) do |directory, stdout|
+        script = (directory/"config/brew_autoupdate").read
+        assert_equal 1, script.lines.grep(/^export HOMEBREW_NO_SUDO=/).length
+        assert_includes stdout, "Homebrew sudo: disabled"
+        assert_includes script, "unset SUDO_ASKPASS"
+        refute_includes script, "/custom/helper"
+      end
+    end
+
+    Dir.mktmpdir do |temp|
+      _, stderr, status = generate_updater(temp, "--upgrade", "--sudo", environment: environment)
+      refute_predicate status, :success?
+      assert_includes stderr, "conflicts with HOMEBREW_NO_SUDO"
+      refute_predicate Pathname.new(temp)/"agent.plist", :exist?
+    end
+  end
+
+  def test_captured_homebrew_preferences_are_shell_escaped
+    environment = { "HOMEBREW_NO_UPDATE_REPORT_NEW" => "1 $(printf injected); value with spaces" }
+    with_updater(environment: environment) do |directory, _|
+      (directory/"fake-brew").write <<~SH
+        #!/bin/sh
+        printf '%s\\n' "$HOMEBREW_NO_UPDATE_REPORT_NEW"
+      SH
+      stdout, stderr, status = Open3.capture3((directory/"config/brew_autoupdate").to_s)
+      assert_predicate status, :success?, stderr
+      assert_equal [environment.fetch("HOMEBREW_NO_UPDATE_REPORT_NEW")], stdout.lines(chomp: true).drop(1)
+    end
+  end
+
+  def test_credentials_and_homebrew_process_state_are_not_saved
+    environment = {
+      "HOMEBREW_GITHUB_API_TOKEN"                 => "test-only-not-a-real-token",
+      "HOMEBREW_GITHUB_PACKAGES_TOKEN"            => "test-only-not-a-real-token",
+      "HOMEBREW_DOCKER_REGISTRY_BASIC_AUTH_TOKEN" => "test-only-not-a-real-token",
+      "HOMEBREW_DOCKER_REGISTRY_TOKEN"            => "test-only-not-a-real-token",
+      "HOMEBREW_BUNDLE_SECRETS"                   => "test-only-secret-reference",
+      "HOMEBREW_COMMAND_DEPTH"                    => "99",
+      "HOMEBREW_USER_SET_VARS"                    => "test-only-process-state",
+      "HOMEBREW_SYSTEM_ENV_TAKES_PRIORITY"        => "1",
+      "HOMEBREW_SUDO_THROUGH_SUDO_USER"           => "1",
+      "HOMEBREW_UNKNOWN_CUSTOM_SETTING"           => "test-only-unknown-setting",
+      "HOMEBREW_API_DOMAIN"                       => "https://user:test-only-password@example.invalid/api",
+      "http_proxy"                                => "http://user:test-only-password@127.0.0.1:8080",
+      "https_proxy"                               => "user:test-only-password@proxy.invalid:8080",
+      "HOMEBREW_BOTTLE_DOMAIN"                    => "https://example.invalid/?signature=test-only-password",
+      "HOMEBREW_PIP_INDEX_URL"                    => "https://example.invalid/#test-only-password",
+    }
+    with_updater(environment: environment) do |directory, _|
+      script = (directory/"config/brew_autoupdate").read
+      environment.each_key { |name| refute_match(/^export #{name}=/, script) }
+      refute_includes script, "test-only-not-a-real-token"
+      refute_includes script, "test-only-password"
+    end
+  end
+
+  def test_unset_preferences_are_not_replaced_with_homebrew_defaults
+    environment = {
+      "HOMEBREW_CURL_RETRIES"              => nil,
+      "HOMEBREW_DOWNLOAD_CONCURRENCY"      => nil,
+      "HOMEBREW_NO_UPGRADE_QUIT_CASKS"     => nil,
+      "HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK" => "0",
+    }
+    with_updater(environment: environment) do |directory, _|
+      script = (directory/"config/brew_autoupdate").read
+      environment.keys.first(3).each { |name| refute_match(/^export #{name}=/, script) }
+      assert_includes script, "export HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=1"
+      refute_includes script, "export HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=0"
+    end
+  end
+
+  def test_custom_homebrew_config_directory_is_preserved
+    Dir.mktmpdir("autoupdate-xdg") do |config_home|
+      %w[XDG_CONFIG_HOME HOMEBREW_XDG_CONFIG_HOME].each do |config_variable|
+        environment = { "XDG_CONFIG_HOME" => nil, "HOMEBREW_XDG_CONFIG_HOME" => nil }
+        environment[config_variable] = config_home
+        with_updater(environment: environment) do |directory, _|
+          (directory/"fake-brew").write <<~SH
+            #!/bin/sh
+            printf '%s\\n' "$#{config_variable}"
+          SH
+          stdout, stderr, status = Open3.capture3(
+            { "XDG_CONFIG_HOME" => nil, "HOMEBREW_XDG_CONFIG_HOME" => nil },
+            (directory/"config/brew_autoupdate").to_s,
+          )
+          assert_predicate status, :success?, stderr
+          assert_equal [config_home], stdout.lines(chomp: true).drop(1)
+        end
+      end
+    end
+  end
+
+  def test_homebrew_reloads_brew_env_without_regenerating_the_updater
+    assert_predicate Pathname.new(BREW), :absolute?
+    Dir.mktmpdir("autoupdate-brew-env") do |config_home|
+      homebrew_config = Pathname.new(config_home)/"homebrew"
+      homebrew_config.mkpath
+      env_file = homebrew_config/"brew.env"
+      environment = { "XDG_CONFIG_HOME" => config_home, "HOMEBREW_CURL_RETRIES" => "2" }
+      with_updater(environment: environment) do |directory, _|
+        (directory/"fake-brew").write <<~SH
+          #!/bin/sh
+          exec #{BREW.shellescape} ruby -- -e 'puts ENV.fetch("HOMEBREW_CURL_RETRIES")'
+        SH
+        ["3", "4"].each do |retries|
+          env_file.write "HOMEBREW_CURL_RETRIES=#{retries}\n"
+          stdout, stderr, status = Open3.capture3(
+            { "XDG_CONFIG_HOME" => nil, "HOMEBREW_XDG_CONFIG_HOME" => nil },
+            (directory/"config/brew_autoupdate").to_s,
+          )
+          assert_predicate status, :success?, "#{stdout}\n#{stderr}"
+          assert_equal [retries], stdout.lines(chomp: true).drop(1)
+        end
+      end
+    end
+  end
+
   private
+
+  def with_updater(*options, environment: {})
+    Dir.mktmpdir("autoupdate-start") do |temp|
+      directory = Pathname.new(temp)
+      (directory/"fake-brew").write "#!/bin/sh\nexit 0\n"
+      (directory/"fake-brew").chmod 0755
+      stdout, stderr, status = generate_updater(directory, *options, environment: environment)
+      assert_predicate status, :success?, "#{stdout}\n#{stderr}"
+      yield directory, stdout
+    end
+  end
+
+  def generate_updater(directory, *options, environment: {}, has_casks: true)
+    Open3.capture3(
+      ENVIRONMENT, BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT,
+      directory.to_s, has_casks.to_s, JSON.generate(environment), "start", *options,
+      chdir: ROOT
+    )
+  end
 
   # Exercise the real command and cleanup paths in a temporary home. Each step
   # describes a launchctl response, so an unexpected load or unload fails the test.
@@ -580,10 +791,7 @@ class CommandTest < Minitest::Test
         if [ "$1" = leaves ]; then printf '%s\\n' wget; fi
       SH
       fake_brew.chmod 0755
-      stdout, stderr, status = Open3.capture3(
-        ENVIRONMENT, BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT,
-        directory.to_s, has_casks.to_s, "start", "24h", *options
-      )
+      stdout, stderr, status = generate_updater(directory, "24h", *options, has_casks: has_casks)
       assert_predicate status, :success?, "#{stdout}\n#{stderr}"
       assert_includes stdout, "Upgrade: #{summary}\n"
       assert_equal expected.any? { |call| call.include?("--greedy") }, stdout.include?("Greedy cask upgrades: yes")

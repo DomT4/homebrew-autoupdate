@@ -1,6 +1,7 @@
 # frozen_string_literal: false
 
 require "cgi"
+require "env_config"
 require "shellwords"
 require "utils/output"
 
@@ -30,7 +31,9 @@ module Autoupdate
       end
     end
 
-    check_saved_sudo_mode(no_sudo: args.no_sudo?) if args.no_sudo? || args.sudo?
+    no_sudo = args.no_sudo? || Homebrew::EnvConfig.no_sudo?
+    odie "`--sudo` conflicts with HOMEBREW_NO_SUDO. Unset it or omit `--sudo`." if args.sudo? && no_sudo
+    check_saved_sudo_mode(no_sudo:) if no_sudo || args.sudo?
 
     auto_args = "update"
     # Spacing at start of lines is deliberate. Don't undo.
@@ -86,7 +89,7 @@ module Autoupdate
       end
 
       if upgrade_casks && !args.only && (HOMEBREW_PREFIX/"Caskroom").exist?
-        if ENV["SUDO_ASKPASS"].nil? && !args.sudo? && !args.no_sudo?
+        if ENV["SUDO_ASKPASS"].nil? && !args.sudo? && !no_sudo
           opoo <<~EOS
             Please note if you use Casks that require `sudo` to upgrade,
             you need to use `--sudo` or define a custom `SUDO_ASKPASS`
@@ -102,28 +105,19 @@ module Autoupdate
     end
     auto_args << " && #{Autoupdate::Core.brew} cleanup" if args.cleanup?
 
-    # Try to respect user choice as much as possible.
-    env_cache = ENV.fetch("HOMEBREW_CACHE") if ENV["HOMEBREW_CACHE"]
-    env_logs = ENV.fetch("HOMEBREW_LOGS") if ENV["HOMEBREW_LOGS"]
-    env_dev = ENV.fetch("HOMEBREW_DEVELOPER") if ENV["HOMEBREW_DEVELOPER"]
-    env_stats = ENV.fetch("HOMEBREW_NO_ANALYTICS") if ENV["HOMEBREW_NO_ANALYTICS"]
-    env_cask = ENV.fetch("HOMEBREW_CASK_OPTS") if ENV["HOMEBREW_CASK_OPTS"]
     env_sudo = ENV.fetch("SUDO_ASKPASS") if ENV["SUDO_ASKPASS"]
-    env_path = ENV.fetch("PATH")
+
+    set_env = shell_export("PATH", ENV.fetch("PATH"))
+    homebrew_environment.each do |name, value|
+      set_env << "\n#{shell_export(name, value)}"
+    end
 
     # We don't want a background task ramping up the user's CPU to build things
     # from source, especially since it'll be non-obvious why the CPU is
     # suddenly being worked hard.
-    set_env = "export HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=1"
+    set_env << "\nexport HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=1"
 
-    set_env << "\n#{shell_export("PATH", env_path)}"
-    set_env << "\n#{shell_export("HOMEBREW_CACHE", env_cache)}" if env_cache
-    set_env << "\n#{shell_export("HOMEBREW_LOGS", env_logs)}" if env_logs
-    set_env << "\n#{shell_export("HOMEBREW_DEVELOPER", env_dev)}" if env_dev
-    set_env << "\n#{shell_export("HOMEBREW_NO_ANALYTICS", env_stats)}" if env_stats
-    set_env << "\n#{shell_export("HOMEBREW_CASK_OPTS", env_cask)}" if env_cask
-
-    if args.no_sudo?
+    if no_sudo
       set_env << "\nexport HOMEBREW_NO_SUDO=1\nunset SUDO_ASKPASS"
     elsif args.sudo?
       unless Utils::Path.formula_any_version_installed?("pinentry-mac")
@@ -176,7 +170,7 @@ module Autoupdate
       "always"
     end
 
-    sudo_summary = no_sudo_summary if args.no_sudo?
+    sudo_summary = no_sudo_summary if no_sudo
     script_contents = <<~EOS
       #!/bin/sh
       #{ac_only.chomp}
@@ -360,5 +354,39 @@ module Autoupdate
 
   def shell_export(name, value)
     "export #{name}=#{Shellwords.escape(value)}"
+  end
+
+  def homebrew_environment
+    # Homebrew also exports defaults and process state before running the tap.
+    # Only snapshot preferences supplied by the user when brew tracks them.
+    names = Homebrew::EnvConfig::ENVS.keys.select do |name|
+      name.start_with?("HOMEBREW_") &&
+        (!Homebrew::EnvConfig.respond_to?(:user_set_variable?) || Homebrew::EnvConfig.user_set_variable?(name))
+    end.map(&:to_s)
+    names |= %w[
+      XDG_CONFIG_HOME HOMEBREW_XDG_CONFIG_HOME
+      all_proxy ftp_proxy http_proxy https_proxy no_proxy
+    ]
+    # The updater manages sudo and source fallback itself. System env-file
+    # priority must be evaluated by Homebrew on every invocation.
+    names -= %w[
+      HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK
+      HOMEBREW_NO_SUDO
+      HOMEBREW_SUDO_THROUGH_SUDO_USER
+      HOMEBREW_SYSTEM_ENV_TAKES_PRIORITY
+    ]
+
+    names.sort.each_with_object({}) do |name, environment|
+      next unless ENV.key?(name)
+      # Match Homebrew's credential-name filtering, also excluding secret references.
+      next if name.match?(/cookie|key|token|password|passphrase|auth|secret|credential/i)
+
+      value = ENV.fetch(name)
+      # Proxies can omit the scheme. Signed mirror URLs can contain query credentials.
+      next if value.match?(%r{://[^\s/]*@})
+      next if name.match?(/(?:_proxy|_DOMAIN|_URL|_REMOTE)\z/) && value.match?(/[@?#]/)
+
+      environment[name] = value
+    end
   end
 end
