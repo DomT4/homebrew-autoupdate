@@ -102,16 +102,21 @@ class NotifierTest < Minitest::Test
 
   def test_committed_app_matches_the_shared_version
     plist = File.join(ROOT, "notifier/brew-autoupdate.app/Contents/Info.plist")
-    output, status = Open3.capture2(
-      "/usr/bin/plutil",
-      "-extract",
-      "CFBundleShortVersionString",
-      "raw",
-      plist,
-    )
+    %w[CFBundleShortVersionString CFBundleVersion].each do |key|
+      output, status = Open3.capture2("/usr/bin/plutil", "-extract", key, "raw", plist)
+
+      assert_predicate status, :success?
+      assert_equal VERSION, output.strip, key
+    end
+  end
+
+  def test_committed_app_supports_apple_silicon_and_intel
+    binary = File.join(ROOT, "notifier/brew-autoupdate.app/Contents/MacOS/brew-autoupdate-notifier")
+    output, status = Open3.capture2("/usr/bin/lipo", "-archs", binary)
 
     assert_predicate status, :success?
-    assert_equal VERSION, output.strip
+    assert_includes output.split, "arm64"
+    assert_includes output.split, "x86_64"
   end
 
   def test_committed_app_has_a_valid_signature
