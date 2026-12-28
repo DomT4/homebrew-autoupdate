@@ -56,7 +56,9 @@ This will upgrade all your casks and formulae every 12 hours and on every system
 If a sudo password is required for an upgrade, a GUI to enter your password will be displayed.
 Also, it will clean up every old version and left-over files.
 
-Casks that have built-in auto-updates enabled by default will not be upgraded.
+Homebrew can upgrade self-updating casks when it detects a newer version.
+See [Homebrew environment preferences](#homebrew-environment-preferences)
+to exclude them or prevent Homebrew from quitting running apps.
 
 ### Leave administrator approval for Terminal
 
@@ -249,6 +251,42 @@ Usage: brew autoupdate logs [options]:
 <!-- HELP-COMMAND-OUTPUT:END -->
 
 **Logs of the performed operations can be found at:** `~/Library/Logs/com.github.domt4.homebrew-autoupdate`
+
+### Homebrew environment preferences
+
+A scheduled job doesn't read your shell startup files. When you create the
+job, autoupdate saves exported preferences recognised by your installed
+Homebrew in the generated updater script. For example, to exclude
+self-updating casks and prevent Homebrew from quitting running apps during
+scheduled upgrades, run this in your shell before creating the job.
+
+```sh
+export HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1
+export HOMEBREW_NO_UPGRADE_QUIT_CASKS=1
+brew autoupdate start 12h --upgrade
+```
+
+`--greedy` overrides the exclusion of self-updating casks. `--cleanup`
+explicitly runs `brew cleanup` even if `HOMEBREW_NO_INSTALL_CLEANUP` disables
+automatic cleanup. Your schedule still comes from `brew autoupdate start`,
+independently of `HOMEBREW_AUTO_UPDATE_SECS`.
+
+The updater also saves custom configuration directories (`XDG_CONFIG_HOME`
+and `HOMEBREW_XDG_CONFIG_HOME`) and the `all_proxy`, `ftp_proxy`, `http_proxy`,
+`https_proxy` and `no_proxy` variables. It filters credential-related names
+and skips proxy and mirror addresses containing credentials, query strings
+or fragments. Saved values are plain text, so keep secrets out of them.
+
+`HOMEBREW_NO_SUDO=1` has the same effect as `--no-sudo` and conflicts with
+`--sudo`. The updater handles `SUDO_ASKPASS` separately and always sets
+`HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=1` to avoid unexpected source builds.
+
+Stopping and restarting reuses the saved script. To capture changed shell
+exports, save any logs you need, run `brew autoupdate delete` and create
+the job again. For settings you want to change between runs, use
+[Homebrew's environment files](https://docs.brew.sh/Manpage#environment).
+Homebrew reads `brew.env` on each invocation. A changed configuration
+directory still requires recreating the job.
 
 ## This vs `brew`'s built-in autoupdate mechanism
 
