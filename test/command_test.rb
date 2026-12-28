@@ -517,9 +517,14 @@ class CommandTest < Minitest::Test
 
   def test_generated_updater_preserves_homebrew_preferences
     environment = {
+      # These five preferences were passed through before registry-based capture.
+      "HOMEBREW_CACHE"                         => "/tmp/Custom Brew Cache",
+      "HOMEBREW_LOGS"                          => "/tmp/Custom Brew Logs",
+      "HOMEBREW_DEVELOPER"                     => "1",
+      "HOMEBREW_NO_ANALYTICS"                  => "1",
+      "HOMEBREW_CASK_OPTS"                     => "--appdir=/Applications",
       "HOMEBREW_AUTO_UPDATE_SECS"              => "86400",
       "HOMEBREW_NO_UPDATE_REPORT_NEW"          => "1",
-      "HOMEBREW_NO_ANALYTICS"                  => "1",
       "HOMEBREW_CLEANUP_MAX_AGE_DAYS"          => "30",
       "HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS" => "1",
       "HOMEBREW_API_AUTO_UPDATE_SECS"          => "900",
@@ -530,7 +535,6 @@ class CommandTest < Minitest::Test
       "HOMEBREW_CLEANUP_PERIODIC_FULL_DAYS"    => "7",
       "HOMEBREW_NO_UPGRADE_QUIT_CASKS"         => "1",
       "HOMEBREW_UPGRADE_GREEDY_CASKS"          => "iterm2,obsidian",
-      "HOMEBREW_CASK_OPTS"                     => "--appdir=/Applications",
       "HOMEBREW_DOWNLOAD_CONCURRENCY"          => "2",
       "HOMEBREW_CURL_RETRIES"                  => "5",
       "HOMEBREW_NO_INSECURE_REDIRECT"          => "1",
@@ -640,6 +644,11 @@ class CommandTest < Minitest::Test
 
   def test_unset_preferences_are_not_replaced_with_homebrew_defaults
     environment = {
+      "HOMEBREW_CACHE"                     => nil,
+      "HOMEBREW_LOGS"                      => nil,
+      "HOMEBREW_DEVELOPER"                 => nil,
+      "HOMEBREW_NO_ANALYTICS"              => nil,
+      "HOMEBREW_CASK_OPTS"                 => nil,
       "HOMEBREW_CURL_RETRIES"              => nil,
       "HOMEBREW_DOWNLOAD_CONCURRENCY"      => nil,
       "HOMEBREW_NO_UPGRADE_QUIT_CASKS"     => nil,
@@ -647,7 +656,7 @@ class CommandTest < Minitest::Test
     }
     with_updater(environment: environment) do |directory, _|
       script = (directory/"config/brew_autoupdate").read
-      environment.keys.first(3).each { |name| refute_match(/^export #{name}=/, script) }
+      environment.each { |name, value| refute_match(/^export #{name}=/, script) if value.nil? }
       assert_includes script, "export HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=1"
       refute_includes script, "export HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=0"
     end
