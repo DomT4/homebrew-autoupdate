@@ -52,6 +52,8 @@ module Homebrew
         SUBCOMMANDS.each do |subcommand|
           switch "--#{subcommand}", hidden: true
         end
+        # Run inside a fresh brew process, after Homebrew has loaded brew.env.
+        switch "--check-no-sudo", hidden: true
 
         subcommand "start" do
           usage_banner <<~EOS
@@ -156,6 +158,13 @@ module Homebrew
         raise UsageError, "`brew autoupdate` is supported only on macOS!" unless OS.mac?
 
         subcommand = subcommand_from_args(args:)
+
+        if args.check_no_sudo?
+          raise UsageError, "Use `--check-no-sudo` on its own." if subcommand
+          return if Homebrew::EnvConfig.no_sudo?
+
+          odie "Autoupdate stopped because Homebrew allows sudo. Check brew.env for an empty HOMEBREW_NO_SUDO=."
+        end
 
         raise UsageError, "This command requires a subcommand argument." if subcommand.nil?
 

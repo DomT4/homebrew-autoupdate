@@ -35,7 +35,11 @@ module Autoupdate
     odie "`--sudo` conflicts with HOMEBREW_NO_SUDO. Unset it or omit `--sudo`." if args.sudo? && no_sudo
     check_saved_sudo_mode(no_sudo:) if no_sudo || args.sudo?
 
-    auto_args = "update"
+    # Each brew process reloads brew.env, including after an update. Check
+    # every command in the same environment and stop on any check failure.
+    brew = Autoupdate::Core.brew.to_s
+    brew = "HOMEBREW_NO_AUTO_UPDATE=1 #{brew} autoupdate --check-no-sudo && #{brew}" if no_sudo
+    auto_args = "#{brew} update"
     # Spacing at start of lines is deliberate. Don't undo.
     if args.upgrade?
       upgrade_formulae = args.formula? || !args.cask?
@@ -43,14 +47,13 @@ module Autoupdate
 
       if args.leaves_only?
         # For --leaves-only, we need to get the list of leaves and upgrade only those
-        # We create a temporary script to handle this safely
-        temp_script = <<~SCRIPT
+        leaves_script = <<~SCRIPT
           #!/bin/bash
           set -e
-          LEAVES=$(#{Autoupdate::Core.brew} leaves)
+          LEAVES=$(#{brew} leaves)
           if [ -n "$LEAVES" ]; then
             echo "Upgrading leaves packages only..."
-            #{Autoupdate::Core.brew} upgrade --no-ask --formula -v $(echo "$LEAVES") || {
+            #{brew} upgrade --no-ask --formula -v $(echo "$LEAVES") || {
               status=$?
               echo "Warning: Some leaves packages failed to upgrade."
               # Report failures in unattended mode, even when a stopped job reuses this helper.
@@ -62,17 +65,11 @@ module Autoupdate
           fi
         SCRIPT
 
-        # Create a temporary script file
-        script_path = Autoupdate::Core.location/"brew_autoupdate_leaves"
-        # Ensure the directory exists
-        FileUtils.mkpath(Autoupdate::Core.location)
-        script_path.unlink if script_path.exist? # Remove existing script if it exists to prevent error on recreation.
-        File.open(script_path, "w") { |f| f << temp_script }
-        FileUtils.chmod 0555, script_path
+        leaves_path = Autoupdate::Core.location/"brew_autoupdate_leaves"
 
         # Add the script to the auto_args
         # Use quotes around the script path to handle spaces
-        auto_args << " && \"#{script_path}\""
+        auto_args << " && \"#{leaves_path}\""
       elsif args.only
         greedy = args.greedy? ? " --greedy" : ""
         package_list = args.only.join(" ")
@@ -83,9 +80,9 @@ module Autoupdate
         else
           ""
         end
-        auto_args << " && #{Autoupdate::Core.brew} upgrade --no-ask#{package_type} -v#{greedy} #{package_list}"
+        auto_args << " && #{brew} upgrade --no-ask#{package_type} -v#{greedy} #{package_list}"
       elsif upgrade_formulae
-        auto_args << " && #{Autoupdate::Core.brew} upgrade --no-ask --formula -v"
+        auto_args << " && #{brew} upgrade --no-ask --formula -v"
       end
 
       if upgrade_casks && !args.only && (HOMEBREW_PREFIX/"Caskroom").exist?
@@ -99,11 +96,11 @@ module Autoupdate
         end
 
         greedy = args.greedy? ? " --greedy" : ""
-        auto_args << " && #{Autoupdate::Core.brew} upgrade --no-ask --cask -v#{greedy}"
+        auto_args << " && #{brew} upgrade --no-ask --cask -v#{greedy}"
       end
 
     end
-    auto_args << " && #{Autoupdate::Core.brew} cleanup" if args.cleanup?
+    auto_args << " && #{brew} cleanup" if args.cleanup?
 
     env_sudo = ENV.fetch("SUDO_ASKPASS") if ENV["SUDO_ASKPASS"]
 
@@ -118,6 +115,8 @@ module Autoupdate
     set_env << "\nexport HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=1"
 
     if no_sudo
+      source = args.no_sudo? ? "--no-sudo" : "HOMEBREW_NO_SUDO"
+      set_env << "\n# Sudo disabled by #{source}"
       set_env << "\nexport HOMEBREW_NO_SUDO=1\nunset SUDO_ASKPASS"
     elsif args.sudo?
       unless Utils::Path.formula_any_version_installed?("pinentry-mac")
@@ -179,7 +178,7 @@ module Autoupdate
       trap '/bin/rm -f "$run_log"' EXIT
 
       /bin/date
-      (#{Autoupdate::Core.brew} #{auto_args}) >"$run_log" 2>&1
+      (#{auto_args}) >"$run_log" 2>&1
       status=$?
       #{sudo_summary}
       /bin/cat "$run_log"
@@ -217,6 +216,11 @@ module Autoupdate
     # If you want to tweak prior-provided options the expected way is with the
     # delete command followed by the start command with new args.
     unless File.exist?(Autoupdate::Core.location/"brew_autoupdate")
+      # The leaves helper must retain the same sudo checks as its parent.
+      if leaves_script
+        leaves_path.atomic_write(leaves_script)
+        FileUtils.chmod 0555, leaves_path
+      end
       File.open(Autoupdate::Core.location/"brew_autoupdate", "w") { |sc| sc << script_contents }
       FileUtils.chmod 0555, Autoupdate::Core.location/"brew_autoupdate"
     end
