@@ -337,6 +337,11 @@ I welcome both AI-assisted and fully AI-generated pull requests. I'll
 personally review every change before it goes into the project, including
 changes I've asked AI tools to make, and handle all merges myself.
 
+If you use AI tools, I encourage you to mention this in your commit messages
+or pull request description. A brief note about how much AI contributed is
+enough. For example, you might say that AI helped diagnose a bug, wrote
+the tests or generated the entire patch.
+
 ## History
 
 This tap was created by [DomT4](https://github.com/DomT4) in April 2015 to
