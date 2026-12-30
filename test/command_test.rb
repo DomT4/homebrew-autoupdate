@@ -39,6 +39,9 @@ class CommandTest < Minitest::Test
     require File.join(root, "lib/autoupdate")
     directory = Pathname.new(temporary_directory)
     # Set test preferences after brew has sanitised its environment.
+    # Keep the test runner's temporary config out of generated scripts.
+    ENV.delete("XDG_CONFIG_HOME")
+    ENV.delete("HOMEBREW_XDG_CONFIG_HOME")
     preferences = JSON.parse(environment)
     preferences.each { |name, value| ENV[name] = value }
     ENV["HOMEBREW_USER_SET_VARS"] = preferences.keys.join(" ")
@@ -735,6 +738,7 @@ class CommandTest < Minitest::Test
     with_updater(environment: environment) do |directory, _|
       script = (directory/"config/brew_autoupdate").read
       environment.each { |name, value| refute_match(/^export #{name}=/, script) if value.nil? }
+      refute_match(/^export (?:HOMEBREW_)?XDG_CONFIG_HOME=/, script)
       assert_includes script, "export HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=1"
       refute_includes script, "export HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=0"
     end
@@ -799,12 +803,16 @@ class CommandTest < Minitest::Test
     end
   end
 
+  # Homebrew reads the user's brew.env before running the Ruby snippet.
+  def brew_ruby(script, *arguments)
+    Dir.mktmpdir("autoupdate-config") do |config_home|
+      env = ENVIRONMENT.merge("XDG_CONFIG_HOME" => config_home, "HOMEBREW_XDG_CONFIG_HOME" => nil)
+      Open3.capture3(env, BREW, "ruby", "--", "-e", script, *arguments, chdir: ROOT)
+    end
+  end
+
   def generate_updater(directory, *options, environment: {}, has_casks: true)
-    Open3.capture3(
-      ENVIRONMENT, BREW, "ruby", "--", "-e", GENERATE_UPDATER, ROOT,
-      directory.to_s, has_casks.to_s, JSON.generate(environment), "start", *options,
-      chdir: ROOT
-    )
+    brew_ruby(GENERATE_UPDATER, ROOT, directory.to_s, has_casks.to_s, JSON.generate(environment), "start", *options)
   end
 
   # Exercise the real command and cleanup paths in a temporary home. Each step
@@ -853,7 +861,7 @@ class CommandTest < Minitest::Test
         Homebrew::Cmd::Autoupdate.new([#{command.inspect}]).run
         raise "Missing launchctl calls" unless steps.empty?
       RUBY
-      output = Open3.capture3(ENVIRONMENT, BREW, "ruby", "-e", script, chdir: ROOT)
+      output = brew_ruby(script)
       if command != "start"
         files.each do |path|
           if deleted
@@ -895,13 +903,9 @@ class CommandTest < Minitest::Test
   end
 
   def brew_autoupdate(*arguments)
-    Open3.capture3(
-      ENVIRONMENT,
-      BREW,
-      "ruby", "--", "-e",
+    brew_ruby(
       'require "abstract_command"; require File.join(ARGV.shift, "cmd/autoupdate"); Homebrew::Cmd::Autoupdate.new(ARGV).run',
-      ROOT, *arguments,
-      chdir: ROOT
+      ROOT, *arguments
     )
   end
 
