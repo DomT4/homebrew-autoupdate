@@ -324,7 +324,18 @@ export HOMEBREW_NO_AUTO_UPDATE="1"
 Please note that Homebrew slightly frowns upon people disabling the built-in
 autoupdate mechanism.
 
-## TO-DO (PRs Welcome)
+## Contributions and AI use
+
+This policy has been in effect since March 2026. My contributions to
+`homebrew-autoupdate` before then were written without AI assistance.
+
+Since then, I've used AI tools selectively to help investigate issues,
+write code and tests, and speed up pull request reviews. This helps keep
+the project manageable for me as its sole maintainer.
+
+I welcome both AI-assisted and fully AI-generated pull requests. I'll
+personally review every change before it goes into the project, including
+changes I've asked AI tools to make, and handle all merges myself.
 
 ## History
 
