@@ -66,10 +66,19 @@ to exclude them or prevent Homebrew from quitting running apps.
 brew autoupdate start 12h --upgrade --no-sudo --notify-on-error
 ```
 
-Omitting `--sudo` leaves Homebrew free to request administrator approval.
+Omitting `--sudo` alone does not prevent administrator approval prompts.
 Use `--no-sudo` to disable Homebrew's use of sudo for the scheduled job.
 It requires `--upgrade` and conflicts with `--sudo`. The updater sets
 `HOMEBREW_NO_SUDO=1` and clears `SUDO_ASKPASS` without changing your shell.
+
+Homebrew reloads `brew.env` on each invocation. Even an empty assignment
+(`HOMEBREW_NO_SUDO=`) can clear the saved setting. Before each scheduled
+Homebrew command, the updater asks Homebrew to check that sudo is still
+disabled. If the check fails, the run stops and logs the error. Remove
+the empty assignment or set `HOMEBREW_NO_SUDO=1` before the next run.
+
+The check runs in a separate process, so it cannot prevent a configuration
+change between the check and the command it protects.
 Third-party installers can still request privileges independently.
 
 If an upgrade fails, the run reports the failure and skips `--cleanup`.
@@ -78,9 +87,11 @@ require sudo, the updater lists them at the end of the run log and in
 any failure notification. Check `brew autoupdate logs` and retry each
 affected cask in Terminal with `brew upgrade --cask NAME`.
 
-Check `brew autoupdate status` for `Homebrew sudo: disabled`. A stopped job
-retains its previous settings. To change them, save any logs you need,
-run `brew autoupdate delete` and start again with your preferred options.
+`brew autoupdate status` shows whether the saved setting came from
+`--no-sudo` or an inherited `HOMEBREW_NO_SUDO`. If it reports a legacy
+script, save any logs you need, run `brew autoupdate delete` and start
+again with your preferred options to enable the checks. Stopping and
+restarting reuses the existing script.
 
 ### Choose which package types to upgrade
 

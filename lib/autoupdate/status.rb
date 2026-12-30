@@ -83,7 +83,14 @@ module Autoupdate
     details << "Cleanup: #{cleanup}"
     details << "AC power only: #{ac_power_only}"
     details << "Greedy cask upgrades: yes" if status_script.match?(/ upgrade(?: --cask)? -v --greedy\b/)
-    details << "Homebrew sudo: disabled" if sudo_disabled?(script)
+    if sudo_disabled?(script)
+      source = case script[/^# Sudo disabled by (--no-sudo|HOMEBREW_NO_SUDO)$/, 1]
+      when "--no-sudo" then "--no-sudo"
+      when "HOMEBREW_NO_SUDO" then "inherited from HOMEBREW_NO_SUDO"
+      else "legacy script, recreate the job to enable runtime checks"
+      end
+      details << "Homebrew sudo: disabled (#{source})"
+    end
     details << "GUI sudo prompt: yes" if script.include?("brew_autoupdate_sudo_gui")
     notification_mode = case script[%r{notifier/notify\.sh "\$status" "\$run_log" (\w+)}, 1]
     when "always" then "yes"

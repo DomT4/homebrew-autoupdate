@@ -253,7 +253,7 @@ class CommandTest < Minitest::Test
 
   def test_generated_upgrade_commands_disable_confirmation
     source = File.read(File.join(ROOT, "lib/autoupdate/start.rb"))
-    upgrade_lines = source.lines.grep(/Autoupdate::Core\.brew\} upgrade /)
+    upgrade_lines = source.lines.grep(/#\{brew\} upgrade /)
 
     assert_equal 4, upgrade_lines.length
     upgrade_lines.each do |line|
@@ -298,6 +298,7 @@ class CommandTest < Minitest::Test
       brew.write <<~SH
         #!/bin/sh
         [ "$HOMEBREW_NO_SUDO" = 1 ] && [ -z "${SUDO_ASKPASS+x}" ] || exit 99
+        [ "$1" = autoupdate ] && exit 0
         echo "$*"
         if [ "$1" = upgrade ] && [ -n "$FAILURE" ]; then
           echo "$FAILURE" >&2
@@ -309,7 +310,7 @@ class CommandTest < Minitest::Test
         directory, "--upgrade", "--cask", "--no-sudo", "--cleanup", environment: { "SUDO_ASKPASS" => "/test/askpass" }
       )
       assert_predicate status, :success?, stderr
-      assert_includes stdout, "Homebrew sudo: disabled"
+      assert_includes stdout, "Homebrew sudo: disabled (--no-sudo)"
       refute_includes stderr, "Casks that require"
       script = directory/"config/brew_autoupdate"
       refute_includes script.read, "/test/askpass"
@@ -339,6 +340,7 @@ class CommandTest < Minitest::Test
       brew = directory/"fake-brew"
       brew.write <<~SH
         #!/bin/sh
+        [ "$1" = autoupdate ] && exit 0
         echo "$*"
         if [ "$3" = --cask ]; then
           for name in first second first; do
@@ -383,6 +385,81 @@ class CommandTest < Minitest::Test
       assert_equal 23, status.exitstatus
       assert_includes stdout, "retry in Terminal"
       refute_includes stdout, "cleanup"
+    end
+  end
+
+  def test_no_sudo_checks_homebrews_effective_setting_before_each_command
+    [[], ["--no-sudo"]].each do |options|
+      Dir.mktmpdir("autoupdate-no-sudo") do |config|
+        env_file = Pathname.new(config)/"homebrew/brew.env"
+        env_file.dirname.mkpath
+        environment = { "XDG_CONFIG_HOME" => config, "HOMEBREW_NO_SUDO" => options.empty? ? "1" : nil }
+        with_updater("--upgrade", "--only=wget", "--cleanup", *options, environment: environment) do |dir, _|
+          # Let real Homebrew load brew.env and run the check from this checkout.
+          # Only simulate update, upgrade and cleanup.
+          (dir/"fake-brew").write <<~SH
+            #!/bin/sh
+            if [ "$1" = autoupdate ]; then
+              shift
+              exec #{BREW.shellescape} ruby -- -e 'require "abstract_command"
+                require File.join(ARGV.shift, "cmd/autoupdate")
+                Homebrew::Cmd::Autoupdate.new(ARGV).run' #{ROOT.shellescape} "$@"
+            fi
+            echo "ran $1"
+            if [ "$1" = "$CLEAR_AFTER" ]; then
+              echo HOMEBREW_NO_SUDO= > "$XDG_CONFIG_HOME/homebrew/brew.env"
+            fi
+          SH
+          script = (dir/"config/brew_autoupdate").to_s
+          env = ENVIRONMENT.merge("XDG_CONFIG_HOME" => nil, "HOMEBREW_XDG_CONFIG_HOME" => nil)
+          env_file.write "HOMEBREW_NO_SUDO=\n"
+          stdout, stderr, status = Open3.capture3(env, script)
+          refute_predicate status, :success?, stderr
+          assert_includes stdout, "Check brew.env"
+          refute_match(/^ran /, stdout)
+
+          env_file.write "# Use the saved preference\n"
+          stdout, stderr, status = Open3.capture3(env.merge("CLEAR_AFTER" => "update"), script)
+          refute_predicate status, :success?, stderr
+          assert_includes stdout, "Check brew.env"
+          assert_equal ["ran update"], stdout.lines(chomp: true).grep(/^ran /)
+
+          env_file.write "HOMEBREW_NO_SUDO=1\n"
+          stdout, stderr, status = Open3.capture3(env, script)
+          assert_predicate status, :success?, "#{stdout}\n#{stderr}"
+          assert_equal ["ran update", "ran upgrade", "ran cleanup"], stdout.lines(chomp: true).grep(/^ran /)
+        end
+      end
+    end
+  end
+
+  def test_stopped_leaves_job_retains_its_checks_and_stops_if_the_check_fails
+    with_updater("--upgrade", "--formula", "--leaves-only", "--no-sudo", "--cleanup") do |dir, _|
+      _, stderr, status = generate_updater(dir, "--upgrade", "--leaves-only")
+      assert_predicate status, :success?, stderr
+      (dir/"fake-brew").write <<~SH
+        #!/bin/sh
+        case "$1" in
+          autoupdate) if [ -f "#{dir}/listed" ]; then exit 42; fi ;;
+          leaves) touch "#{dir}/listed"; echo wget ;;
+          *) echo "ran $1" ;;
+        esac
+      SH
+      stdout, _, status = Open3.capture3((dir/"config/brew_autoupdate").to_s)
+      assert_equal 42, status.exitstatus
+      assert_equal ["ran update"], stdout.lines(chomp: true).grep(/^ran /)
+    end
+  end
+
+  def test_legacy_no_sudo_job_is_identified_without_rewriting_it
+    Dir.mktmpdir do |temp|
+      script = Pathname.new(temp)/"config/brew_autoupdate"
+      script.dirname.mkpath
+      script.write "export HOMEBREW_NO_SUDO=1\n"
+      stdout, stderr, status = generate_updater(temp)
+      assert_predicate status, :success?, stderr
+      assert_includes stdout, "legacy script, recreate the job to enable runtime checks"
+      assert_equal "export HOMEBREW_NO_SUDO=1\n", script.read
     end
   end
 
@@ -589,7 +666,8 @@ class CommandTest < Minitest::Test
       with_updater("--upgrade", *options, environment: environment) do |directory, stdout|
         script = (directory/"config/brew_autoupdate").read
         assert_equal 1, script.lines.grep(/^export HOMEBREW_NO_SUDO=/).length
-        assert_includes stdout, "Homebrew sudo: disabled"
+        source = options.empty? ? "inherited from HOMEBREW_NO_SUDO" : "--no-sudo"
+        assert_includes stdout, "Homebrew sudo: disabled (#{source})"
         assert_includes script, "unset SUDO_ASKPASS"
         refute_includes script, "/custom/helper"
       end
