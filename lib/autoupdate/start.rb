@@ -1,8 +1,8 @@
 # frozen_string_literal: false
 
 require "cgi"
+require "env_config"
 require "shellwords"
-require "system_command"
 require "utils/output"
 
 module Autoupdate
@@ -11,9 +11,7 @@ module Autoupdate
   module_function
 
   def start(interval:, args:)
-    # Method from Homebrew.
-    # https://github.com/Homebrew/brew/blob/c9c7f4/Library/Homebrew/utils/popen.rb
-    if Utils.popen_read("/bin/launchctl", "list").include?(Autoupdate::Core.name)
+    if LaunchAgent.loaded?
       odie <<~EOS
         The command already appears to have been started.
         Please run `brew autoupdate delete` and try again.
@@ -33,21 +31,34 @@ module Autoupdate
       end
     end
 
-    auto_args = "update"
+    no_sudo = args.no_sudo? || Homebrew::EnvConfig.no_sudo?
+    odie "`--sudo` conflicts with HOMEBREW_NO_SUDO. Unset it or omit `--sudo`." if args.sudo? && no_sudo
+    check_saved_sudo_mode(no_sudo:, pam: args.pam?) if no_sudo || args.sudo?
+
+    # Each brew process reloads brew.env, including after an update. Check
+    # every command in the same environment and stop on any check failure.
+    brew = Autoupdate::Core.brew.to_s
+    brew = "HOMEBREW_NO_AUTO_UPDATE=1 #{brew} autoupdate --check-no-sudo && #{brew}" if no_sudo
+    auto_args = "#{brew} update"
     # Spacing at start of lines is deliberate. Don't undo.
     if args.upgrade?
+      upgrade_formulae = args.formula? || !args.cask?
+      upgrade_casks = args.cask? || !args.formula?
+      cask_brew = args.pam? ? "pam_upgrade #{brew}" : brew
+
       if args.leaves_only?
         # For --leaves-only, we need to get the list of leaves and upgrade only those
-        # We create a temporary script to handle this safely
-        temp_script = <<~SCRIPT
+        leaves_script = <<~SCRIPT
           #!/bin/bash
           set -e
-          LEAVES=$(#{Autoupdate::Core.brew} leaves)
+          LEAVES=$(#{brew} leaves)
           if [ -n "$LEAVES" ]; then
             echo "Upgrading leaves packages only..."
-            #{Autoupdate::Core.brew} upgrade --no-ask --formula -v $(echo "$LEAVES") || {
+            #{brew} upgrade --no-ask --formula -v $(echo "$LEAVES") || {
+              status=$?
               echo "Warning: Some leaves packages failed to upgrade."
-              # Return 0 to ensure the autoupdate process continues
+              # Report failures in unattended mode, even when a stopped job reuses this helper.
+              if [ "${HOMEBREW_NO_SUDO:-}" = 1 ]; then exit "$status"; fi
               exit 0
             }
           else
@@ -55,27 +66,29 @@ module Autoupdate
           fi
         SCRIPT
 
-        # Create a temporary script file
-        script_path = Autoupdate::Core.location/"brew_autoupdate_leaves"
-        # Ensure the directory exists
-        FileUtils.mkpath(Autoupdate::Core.location)
-        script_path.unlink if script_path.exist? # Remove existing script if it exists to prevent error on recreation.
-        File.open(script_path, "w") { |f| f << temp_script }
-        FileUtils.chmod 0555, script_path
+        leaves_path = Autoupdate::Core.location/"brew_autoupdate_leaves"
 
         # Add the script to the auto_args
         # Use quotes around the script path to handle spaces
-        auto_args << " && \"#{script_path}\""
+        auto_args << " && \"#{leaves_path}\""
       elsif args.only
         greedy = args.greedy? ? " --greedy" : ""
         package_list = args.only.join(" ")
-        auto_args << " && #{Autoupdate::Core.brew} upgrade --no-ask -v#{greedy} #{package_list}"
-      else
-        auto_args << " && #{Autoupdate::Core.brew} upgrade --no-ask --formula -v"
+        package_type = if upgrade_formulae && !upgrade_casks
+          " --formula"
+        elsif upgrade_casks && !upgrade_formulae
+          " --cask"
+        else
+          ""
+        end
+        selected_brew = upgrade_casks ? cask_brew : brew
+        auto_args << " && #{selected_brew} upgrade --no-ask#{package_type} -v#{greedy} #{package_list}"
+      elsif upgrade_formulae
+        auto_args << " && #{brew} upgrade --no-ask --formula -v"
       end
 
-      if !args.only && (HOMEBREW_PREFIX/"Caskroom").exist?
-        if ENV["SUDO_ASKPASS"].nil? && !args.sudo?
+      if upgrade_casks && !args.only && (HOMEBREW_PREFIX/"Caskroom").exist?
+        if ENV["SUDO_ASKPASS"].nil? && !args.sudo? && !no_sudo
           opoo <<~EOS
             Please note if you use Casks that require `sudo` to upgrade,
             you need to use `--sudo` or define a custom `SUDO_ASKPASS`
@@ -85,35 +98,30 @@ module Autoupdate
         end
 
         greedy = args.greedy? ? " --greedy" : ""
-        auto_args << " && #{Autoupdate::Core.brew} upgrade --no-ask --cask -v#{greedy}"
+        auto_args << " && #{cask_brew} upgrade --no-ask --cask -v#{greedy}"
       end
 
     end
-    auto_args << " && #{Autoupdate::Core.brew} cleanup" if args.cleanup?
+    auto_args << " && #{brew} cleanup" if args.cleanup?
 
-    # Try to respect user choice as much as possible.
-    env_cache = ENV.fetch("HOMEBREW_CACHE") if ENV["HOMEBREW_CACHE"]
-    env_logs = ENV.fetch("HOMEBREW_LOGS") if ENV["HOMEBREW_LOGS"]
-    env_dev = ENV.fetch("HOMEBREW_DEVELOPER") if ENV["HOMEBREW_DEVELOPER"]
-    env_stats = ENV.fetch("HOMEBREW_NO_ANALYTICS") if ENV["HOMEBREW_NO_ANALYTICS"]
-    env_cask = ENV.fetch("HOMEBREW_CASK_OPTS") if ENV["HOMEBREW_CASK_OPTS"]
     env_sudo = ENV.fetch("SUDO_ASKPASS") if ENV["SUDO_ASKPASS"]
-    env_path = ENV.fetch("PATH")
+
+    set_env = shell_export("PATH", ENV.fetch("PATH"))
+    homebrew_environment.each do |name, value|
+      set_env << "\n#{shell_export(name, value)}"
+    end
 
     # We don't want a background task ramping up the user's CPU to build things
     # from source, especially since it'll be non-obvious why the CPU is
     # suddenly being worked hard.
-    set_env = "export HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=1"
+    set_env << "\nexport HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=1"
 
-    set_env << "\n#{shell_export("PATH", env_path)}"
-    set_env << "\n#{shell_export("HOMEBREW_CACHE", env_cache)}" if env_cache
-    set_env << "\n#{shell_export("HOMEBREW_LOGS", env_logs)}" if env_logs
-    set_env << "\n#{shell_export("HOMEBREW_DEVELOPER", env_dev)}" if env_dev
-    set_env << "\n#{shell_export("HOMEBREW_NO_ANALYTICS", env_stats)}" if env_stats
-    set_env << "\n#{shell_export("HOMEBREW_CASK_OPTS", env_cask)}" if env_cask
-
-    if args.sudo? && args.pam?
-      set_env << "\nunset SUDO_ASKPASS"
+    if no_sudo
+      source = args.no_sudo? ? "--no-sudo" : "HOMEBREW_NO_SUDO"
+      set_env << "\n# Sudo disabled by #{source}"
+      set_env << "\nexport HOMEBREW_NO_SUDO=1\nunset SUDO_ASKPASS"
+    elsif args.sudo? && args.pam?
+      set_env << "\n#{pam_upgrade_function}"
     elsif args.sudo?
       unless Utils::Path.formula_any_version_installed?("pinentry-mac")
         odie <<~EOS
@@ -121,12 +129,14 @@ module Autoupdate
           Please run `brew install pinentry-mac` and try again.
         EOS
       end
-      set_env << "\nexport SUDO_ASKPASS='#{Autoupdate::Core.location/"brew_autoupdate_sudo_gui"}'"
+      sudo_gui_script = Autoupdate::Core.location/"brew_autoupdate_sudo_gui"
+      applet_icon = Autoupdate::Core.location/"notifier/applet.icns"
+      set_env << "\nexport SUDO_ASKPASS='#{sudo_gui_script}'"
       sudo_gui_script_contents = <<~EOS
         #!/bin/sh
         PATH="#{HOMEBREW_PREFIX}/bin"
         (
-          export PINENTRY_USER_DATA="ICON=#{Autoupdate::Core.location/"notifier/applet.icns"},"
+          export PINENTRY_USER_DATA="ICON=#{applet_icon},"
           printf '%s\\n' \\
             "OPTION allow-external-cache" \\
             "SETOK OK" \\
@@ -163,6 +173,7 @@ module Autoupdate
       "always"
     end
 
+    sudo_summary = no_sudo_summary if no_sudo
     script_contents = <<~EOS
       #!/bin/sh
       #{ac_only.chomp}
@@ -171,8 +182,9 @@ module Autoupdate
       trap '/bin/rm -f "$run_log"' EXIT
 
       /bin/date
-      (#{Autoupdate::Core.brew} #{auto_args}) >"$run_log" 2>&1
+      (#{auto_args}) >"$run_log" 2>&1
       status=$?
+      #{sudo_summary}
       /bin/cat "$run_log"
       #{Autoupdate::Notify.command(mode: notify_mode)}
       exit "$status"
@@ -208,6 +220,11 @@ module Autoupdate
     # If you want to tweak prior-provided options the expected way is with the
     # delete command followed by the start command with new args.
     unless File.exist?(Autoupdate::Core.location/"brew_autoupdate")
+      # The leaves helper must retain the same sudo checks as its parent.
+      if leaves_script
+        leaves_path.atomic_write(leaves_script)
+        FileUtils.chmod 0555, leaves_path
+      end
       File.open(Autoupdate::Core.location/"brew_autoupdate", "w") { |sc| sc << script_contents }
       FileUtils.chmod 0555, Autoupdate::Core.location/"brew_autoupdate"
     end
@@ -290,7 +307,7 @@ module Autoupdate
     end
 
     File.open(Autoupdate::Core.plist, "w") { |f| f << file }
-    SystemCommand.quiet_system "/bin/launchctl", "load", Autoupdate::Core.plist
+    LaunchAgent.load!
 
     update_message = "Homebrew will now automatically update every #{Autoupdate::Interval.describe(interval)}"
     if args.immediate?
@@ -300,7 +317,110 @@ module Autoupdate
     end
   end
 
+  # Without a controlling terminal sudo normally caches by parent PID. Give
+  # validation and brew's sudo children a private tty, keeping stdio on the log.
+  def pam_upgrade_function
+    <<~SH
+      export SUDO_ASKPASS=/usr/bin/false
+      pam_upgrade() {
+        /usr/bin/script -q /dev/null /bin/sh -c '
+          exec </dev/null >&3 2>&1 3>&-
+          unset SUDO_ASKPASS
+          /usr/bin/timeout -f -s KILL 60 /usr/bin/sudo -S -v -p "" || {
+            status=$?
+            if [ "$status" = 124 ]; then
+              echo "Sudo authentication timed out after 60 seconds." >&2
+            fi
+            exit "$status"
+          }
+          # Avoid Homebrew resetting the timestamp we just validated.
+          export HOMEBREW_SUDO_CHECKED=1 SUDO_ASKPASS=/usr/bin/false
+          exec "$@"
+        ' pam-upgrade "$@" 3>&1 >/dev/null </dev/null
+      }
+    SH
+  end
+
+  # A stopped job reuses its script, including the previous sudo settings.
+  def check_saved_sudo_mode(no_sudo:, pam:)
+    script = Autoupdate::Core.location/"updater"
+    script = Autoupdate::Core.location/"brew_autoupdate" unless script.exist?
+    return unless script.exist?
+
+    contents = script.read
+    return if sudo_disabled?(contents) == no_sudo && contents.include?("pam_upgrade()") == pam
+
+    odie <<~EOS
+      The saved sudo setting differs from the requested mode.
+      To change it, save any logs you need, run `brew autoupdate delete`, then start again.
+    EOS
+  end
+
+  def sudo_disabled?(script)
+    script.match?(/^export HOMEBREW_NO_SUDO=1$/)
+  end
+
+  # Keep Homebrew's batch handling and exit status. Summarise known diagnostics
+  # at the end of the run log so they also appear in the failure notification.
+  def no_sudo_summary
+    <<~'SH'.chomp
+      if [ "$status" -ne 0 ]; then
+        summary=$(/usr/bin/awk '
+          /sudo is unavailable or (disabled by HOMEBREW_NO_SUDO|HOMEBREW_NO_SUDO is set)/ {
+            blocked = 1
+            sub(/^Error: /, "")
+            if ($1 ~ /^[[:alnum:]][[:alnum:]_.@+\/-]*:$/ && / artifact requires sudo,/) {
+              name = substr($1, 1, length($1) - 1)
+              if (!seen[name]++) names = names (length(names) ? ", " : "") name
+            }
+          }
+          END {
+            if (length(names)) print "Casks requiring sudo: " names
+            if (blocked) print "Homebrew sudo is disabled. Check brew autoupdate logs and retry in Terminal."
+          }
+        ' "$run_log")
+        if [ -n "$summary" ]; then
+          printf '\n%s\n' "$summary" >>"$run_log"
+        fi
+      fi
+    SH
+  end
+
   def shell_export(name, value)
     "export #{name}=#{Shellwords.escape(value)}"
+  end
+
+  def homebrew_environment
+    # Homebrew also exports defaults and process state before running the tap.
+    # Only snapshot preferences supplied by the user when brew tracks them.
+    names = Homebrew::EnvConfig::ENVS.keys.select do |name|
+      name.start_with?("HOMEBREW_") &&
+        (!Homebrew::EnvConfig.respond_to?(:user_set_variable?) || Homebrew::EnvConfig.user_set_variable?(name))
+    end.map(&:to_s)
+    names |= %w[
+      XDG_CONFIG_HOME HOMEBREW_XDG_CONFIG_HOME
+      all_proxy ftp_proxy http_proxy https_proxy no_proxy
+    ]
+    # The updater manages sudo and source fallback itself. System env-file
+    # priority must be evaluated by Homebrew on every invocation.
+    names -= %w[
+      HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK
+      HOMEBREW_NO_SUDO
+      HOMEBREW_SUDO_THROUGH_SUDO_USER
+      HOMEBREW_SYSTEM_ENV_TAKES_PRIORITY
+    ]
+
+    names.sort.each_with_object({}) do |name, environment|
+      next unless ENV.key?(name)
+      # Match Homebrew's credential-name filtering, also excluding secret references.
+      next if name.match?(/cookie|key|token|password|passphrase|auth|secret|credential/i)
+
+      value = ENV.fetch(name)
+      # Proxies can omit the scheme. Signed mirror URLs can contain query credentials.
+      next if value.match?(%r{://[^\s/]*@})
+      next if name.match?(/(?:_proxy|_DOMAIN|_URL|_REMOTE)\z/) && value.match?(/[@?#]/)
+
+      environment[name] = value
+    end
   end
 end

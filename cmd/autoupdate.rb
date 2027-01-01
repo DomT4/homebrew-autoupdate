@@ -24,13 +24,15 @@ module Homebrew
 
           Common start options:
             `--upgrade` upgrades installed formulae and casks.
+            `--formula` restricts upgrades to formulae; `--cask` restricts them to casks.
             `--cleanup` cleans Homebrew's cache and logs after a successful run.
             `--immediate` runs immediately and whenever the launch agent is loaded.
             `--only=wget,node,firefox` upgrades only the listed packages.
             `--leaves-only` upgrades only top-level formulae.
             `--greedy` includes auto-updating casks.
             `--sudo` enables a GUI password prompt for cask upgrades.
-            `--pam` uses native sudo/PAM authentication with `--sudo` instead of pinentry.
+            `--pam` validates sudo before cask upgrades with a 60-second timeout.
+            `--no-sudo` disables Homebrew's use of sudo in the background.
             `--ac-only` skips runs while the Mac is on battery power.
             `--notify-on-error` shows notifications only for failed runs.
             `--no-notify` disables notifications.
@@ -51,10 +53,12 @@ module Homebrew
         SUBCOMMANDS.each do |subcommand|
           switch "--#{subcommand}", hidden: true
         end
+        # Run inside a fresh brew process, after Homebrew has loaded brew.env.
+        switch "--check-no-sudo", hidden: true
 
         subcommand "start" do
           usage_banner <<~EOS
-            `autoupdate start` [<interval>] [<options>]:
+            `brew autoupdate start` [<interval>] [<options>]:
             Start autoupdating in the background.
             The interval defaults to 24 hours and accepts seconds or a suffix such as
             `30m`, `12h`, or `1d`, or a 24-hour clock time such as `00:00` to run daily
@@ -63,9 +67,15 @@ module Homebrew
 
           switch "--upgrade",
                  description: "Automatically upgrade installed formulae and casks."
+          switch "--formula",
+                 depends_on:  "--upgrade",
+                 description: "Upgrade formulae only, unless `--cask` is also passed. Defaults to both types."
+          switch "--cask",
+                 depends_on:  "--upgrade",
+                 description: "Upgrade casks only, unless `--formula` is also passed. Defaults to both types."
           switch "--greedy",
                  depends_on:  "--upgrade",
-                 description: "Include auto-updating casks when upgrading."
+                 description: "Include auto-updating casks when upgrading. Requires casks to be selected."
           switch "--cleanup",
                  description: "Automatically clean Homebrew's cache and logs."
           switch "--immediate",
@@ -76,8 +86,10 @@ module Homebrew
                               "Requires `pinentry-mac` unless `--pam` is passed."
           switch "--pam",
                  depends_on:  "--sudo",
-                 description: "Use native sudo/PAM authentication instead of the GUI password helper. " \
-                              "Touch ID requires a working PAM configuration and GUI session."
+                 description: "Validate sudo through native PAM before cask upgrades with a 60-second timeout."
+          switch "--no-sudo",
+                 depends_on:  "--upgrade",
+                 description: "Disable Homebrew's use of sudo in the background. Retry blocked upgrades in Terminal."
           switch "--leaves-only",
                  depends_on:  "--upgrade",
                  description: "Upgrade only top-level formulae that are not dependencies."
@@ -91,6 +103,7 @@ module Homebrew
           switch "--no-notify",
                  description: "Disable autoupdate notifications."
 
+          conflicts "--sudo", "--no-sudo"
           conflicts "--only", "--leaves-only"
           conflicts "--notify-on-error", "--no-notify"
           named_args max: 1
@@ -98,7 +111,7 @@ module Homebrew
 
         subcommand "stop" do
           usage_banner <<~EOS
-            `autoupdate stop`:
+            `brew autoupdate stop`:
             Stop autoupdating while retaining the launch agent, configuration, and logs.
           EOS
           named_args :none
@@ -106,7 +119,7 @@ module Homebrew
 
         subcommand "delete" do
           usage_banner <<~EOS
-            `autoupdate delete`:
+            `brew autoupdate delete`:
             Stop autoupdating and delete its launch agent, configuration, and logs.
           EOS
           named_args :none
@@ -114,7 +127,7 @@ module Homebrew
 
         subcommand "status" do
           usage_banner <<~EOS
-            `autoupdate status`:
+            `brew autoupdate status`:
             Show whether autoupdate is running and describe its installed configuration.
           EOS
           named_args :none
@@ -122,7 +135,7 @@ module Homebrew
 
         subcommand "version" do
           usage_banner <<~EOS
-            `autoupdate version`:
+            `brew autoupdate version`:
             Show this tool's current version and a short changelog.
           EOS
           named_args :none
@@ -130,7 +143,7 @@ module Homebrew
 
         subcommand "logs" do
           usage_banner <<~EOS
-            `autoupdate logs` [<options>]:
+            `brew autoupdate logs` [<options>]:
             Show output from autoupdate runs.
           EOS
 
@@ -150,6 +163,13 @@ module Homebrew
 
         subcommand = subcommand_from_args(args:)
 
+        if args.check_no_sudo?
+          raise UsageError, "Use `--check-no-sudo` on its own." if subcommand
+          return if Homebrew::EnvConfig.no_sudo?
+
+          odie "Autoupdate stopped because Homebrew allows sudo. Check brew.env for an empty HOMEBREW_NO_SUDO=."
+        end
+
         raise UsageError, "This command requires a subcommand argument." if subcommand.nil?
 
         # Don't require anything until this point to keep help speedy.
@@ -158,6 +178,14 @@ module Homebrew
         case subcommand
         when :start
           raise UsageError, "`--only` cannot be passed without `--upgrade`." if args.only && !args.upgrade?
+
+          if args.formula? && !args.cask? && args.greedy?
+            raise UsageError, "`--greedy` requires cask upgrades. Omit `--formula` or also pass `--cask`."
+          end
+
+          if args.cask? && !args.formula? && args.leaves_only?
+            raise UsageError, "`--leaves-only` requires formula upgrades; omit `--cask` or also pass `--formula`."
+          end
 
           interval = begin
             ::Autoupdate::Interval.parse(args.named.first)

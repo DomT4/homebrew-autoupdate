@@ -75,13 +75,24 @@ module Autoupdate
     elsif interval
       details << "Schedule: every #{Autoupdate::Interval.describe(interval.to_i)} (#{interval} seconds)"
     end
-    details << "Run at login: #{plist["RunAtLoad"] ? "yes" : "no"}"
+    run_at_login = plist["RunAtLoad"] ? "yes" : "no"
+    cleanup = script.include?("#{Autoupdate::Core.brew} cleanup") ? "yes" : "no"
+    ac_power_only = script.include?("/usr/bin/pmset -g ps") ? "yes" : "no"
+    details << "Run at login: #{run_at_login}"
     details << "Upgrade: #{upgrade_summary(status_script)}"
-    details << "Cleanup: #{script.include?("#{Autoupdate::Core.brew} cleanup") ? "yes" : "no"}"
-    details << "AC power only: #{script.include?("/usr/bin/pmset -g ps") ? "yes" : "no"}"
-    details << "Greedy cask upgrades: yes" if status_script.include?("upgrade --cask -v --greedy")
+    details << "Cleanup: #{cleanup}"
+    details << "AC power only: #{ac_power_only}"
+    details << "Greedy cask upgrades: yes" if status_script.match?(/ upgrade(?: --cask)? -v --greedy\b/)
+    if sudo_disabled?(script)
+      source = case script[/^# Sudo disabled by (--no-sudo|HOMEBREW_NO_SUDO)$/, 1]
+      when "--no-sudo" then "--no-sudo"
+      when "HOMEBREW_NO_SUDO" then "inherited from HOMEBREW_NO_SUDO"
+      else "legacy script, recreate the job to enable runtime checks"
+      end
+      details << "Homebrew sudo: disabled (#{source})"
+    end
     details << "GUI sudo prompt: yes" if script.include?("brew_autoupdate_sudo_gui")
-    details << "Sudo authentication: native PAM" if script.lines.any? { |line| line.strip == "unset SUDO_ASKPASS" }
+    details << "Sudo authentication: native PAM (60-second timeout)" if script.include?("pam_upgrade()")
     notification_mode = case script[%r{notifier/notify\.sh "\$status" "\$run_log" (\w+)}, 1]
     when "always" then "yes"
     when "error" then "failures only"
@@ -103,19 +114,24 @@ module Autoupdate
   end
 
   def upgrade_summary(script)
-    return "top-level formulae only" if script.include?("brew_autoupdate_leaves")
-
-    selected_upgrade = script.lines.find do |line|
-      line.include?("#{Autoupdate::Core.brew} upgrade -v")
-    end
-    if selected_upgrade
-      packages = selected_upgrade.split(/\s+upgrade\s+-v(?:\s+--greedy)?\s+/, 2).last&.strip
-      packages = packages&.split(" && ", 2)&.first
-      return "selected packages (#{packages})" if packages.present?
-    end
-
     formulae = script.include?("#{Autoupdate::Core.brew} upgrade --formula")
     casks = script.include?("#{Autoupdate::Core.brew} upgrade --cask")
+    if script.include?("brew_autoupdate_leaves")
+      return casks ? "top-level formulae and casks" : "top-level formulae only"
+    end
+
+    brew = Regexp.escape(Autoupdate::Core.brew.to_s)
+    package_names = %r{[a-zA-Z0-9_.@/-]+(?: [a-zA-Z0-9_.@/-]+)*}
+    selected_upgrade = script.match(/#{brew} upgrade(?: (--formula|--cask))? -v(?: --greedy)? (#{package_names})/)
+    if selected_upgrade && selected_upgrade[2] != "--greedy"
+      type = case selected_upgrade[1]
+      when "--formula" then "formulae"
+      when "--cask" then "casks"
+      else "packages"
+      end
+      return "selected #{type} (#{selected_upgrade[2].strip})"
+    end
+
     return "formulae and casks" if formulae && casks
     return "formulae only" if formulae
     return "casks only" if casks

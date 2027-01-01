@@ -56,24 +56,88 @@ This will upgrade all your casks and formulae every 12 hours and on every system
 If a sudo password is required for an upgrade, a GUI to enter your password will be displayed.
 Also, it will clean up every old version and left-over files.
 
-Casks that have built-in auto-updates enabled by default will not be upgraded.
+Homebrew can upgrade self-updating casks when it detects a newer version.
+See [Homebrew environment preferences](#homebrew-environment-preferences)
+to exclude them or prevent Homebrew from quitting running apps.
+
+### Leave administrator approval for Terminal
+
+```sh
+brew autoupdate start 12h --upgrade --no-sudo --notify-on-error
+```
+
+Omitting `--sudo` alone does not prevent administrator approval prompts.
+Use `--no-sudo` to disable Homebrew's use of sudo for the scheduled job.
+It requires `--upgrade` and conflicts with `--sudo`. The updater sets
+`HOMEBREW_NO_SUDO=1` and clears `SUDO_ASKPASS` without changing your shell.
+
+Homebrew reloads `brew.env` on each invocation. Even an empty assignment
+(`HOMEBREW_NO_SUDO=`) can clear the saved setting. Before each scheduled
+Homebrew command, the updater asks Homebrew to check that sudo is still
+disabled. If the check fails, the run stops and logs the error. Remove
+the empty assignment or set `HOMEBREW_NO_SUDO=1` before the next run.
+
+The check runs in a separate process, so it cannot prevent a configuration
+change between the check and the command it protects.
+Third-party installers can still request privileges independently.
+
+If an upgrade fails, the run reports the failure and skips `--cleanup`.
+Other packages may still upgrade. When Homebrew identifies casks that
+require sudo, the updater lists them at the end of the run log and in
+any failure notification. Check `brew autoupdate logs` and retry each
+affected cask in Terminal with `brew upgrade --cask NAME`.
+
+`brew autoupdate status` shows whether the saved setting came from
+`--no-sudo` or an inherited `HOMEBREW_NO_SUDO`. If it reports a legacy
+script, save any logs you need, run `brew autoupdate delete` and start
+again with your preferred options to enable the checks. Stopping and
+restarting reuses the existing script.
+
+### Choose which package types to upgrade
+
+With `--upgrade`, both formulae and casks are upgraded by default. Pass
+`--formula` to upgrade only formulae with `brew upgrade --formula`, or `--cask`
+to upgrade only casks with `brew upgrade --cask`:
+
+```sh
+brew autoupdate start 24h --upgrade --formula
+brew autoupdate start 24h --upgrade --cask
+```
+
+`--greedy` includes auto-updating casks. It works with the default selection,
+with `--cask` alone, or with both selectors. Formula-only upgrades reject
+`--greedy`.
+
+Passing both flags explicitly selects both types. Both flags require
+`--upgrade`; plain `brew autoupdate start` still only runs `brew update`.
+The type selection also restricts `--only` package lists. `--leaves-only` can
+be combined with `--formula`, but cask-only mode rejects `--leaves-only`
+because it selects formulae. With both types selected, `--leaves-only`
+continues to upgrade top-level formulae and casks.
+
+To change an existing job, run `brew autoupdate delete`, then start again
+with the new options. Deleting the job also removes its logs.
 
 ### Use native sudo/PAM authentication
 
-Pass `--pam` together with `--sudo` to use your configured macOS PAM
-authentication instead of the pinentry password helper:
+Pass `--pam` together with `--sudo` to use macOS PAM authentication.
 
 ```sh
 brew autoupdate start 24h --upgrade --cleanup --sudo --pam
 ```
 
-This mode does not require `pinentry-mac` and explicitly unsets `SUDO_ASKPASS`,
-including any inherited value. Touch ID depends on your PAM configuration and
-the background job's access to your logged-in GUI session; enabling this option
-does not guarantee Touch ID availability. Authentication failure is reported
-without automatically retrying through pinentry. `--pam` requires `--sudo`,
-which in turn requires `--upgrade`. Without `--pam`, `--sudo` retains its GUI
-password prompt behavior.
+The updater requests approval before each cask upgrade batch, including
+`--only` batches that can include casks. You may see a prompt even when
+no cask needs sudo. Formula-only batches skip validation. Touch ID requires
+a configured PAM stack and access to your logged-in GUI session.
+
+If you cancel or leave the request unanswered for 60 seconds, the run
+fails without retrying or opening a password prompt. The timeout applies
+only to `sudo -v`. An approved installation can run as long as it needs.
+The job uses a private terminal and requires macOS `/usr/bin/timeout`
+and terminal-based sudo credential caching. If credentials expire before
+a later Homebrew sudo command, that command fails without prompting.
+Third-party installers can still request privileges independently.
 
 For an existing job, run `brew autoupdate delete` before starting with the new
 options. This also removes its existing logs.
@@ -127,13 +191,15 @@ command was run.
 
 Common start options:
   --upgrade upgrades installed formulae and casks.
+  --formula restricts upgrades to formulae; --cask restricts them to casks.
   --cleanup cleans Homebrew's cache and logs after a successful run.
   --immediate runs immediately and whenever the launch agent is loaded.
   --only=wget,node,firefox upgrades only the listed packages.
   --leaves-only upgrades only top-level formulae.
   --greedy includes auto-updating casks.
   --sudo enables a GUI password prompt for cask upgrades.
-  --pam uses native sudo/PAM authentication with --sudo instead of pinentry.
+  --pam validates sudo before cask upgrades with a 60-second timeout.
+  --no-sudo disables Homebrew's use of sudo in the background.
   --ac-only skips runs while the Mac is on battery power.
   --notify-on-error shows notifications only for failed runs.
   --no-notify disables notifications.
@@ -180,7 +246,12 @@ time such as 00:00 to run daily at that specific time.
   -h, --help                       Show this message.
       --upgrade                    Automatically upgrade installed formulae and
                                    casks.
+      --formula                    Upgrade formulae only, unless --cask is
+                                   also passed. Defaults to both types.
+      --cask                       Upgrade casks only, unless --formula is
+                                   also passed. Defaults to both types.
       --greedy                     Include auto-updating casks when upgrading.
+                                   Requires casks to be selected.
       --cleanup                    Automatically clean Homebrew's cache and
                                    logs.
       --immediate                  Run immediately and on login instead of
@@ -188,9 +259,11 @@ time such as 00:00 to run daily at that specific time.
       --sudo                       Open a GUI password prompt when a cask
                                    upgrade requires sudo. Requires
                                    pinentry-mac unless --pam is passed.
-      --pam                        Use native sudo/PAM authentication instead of
-                                   the GUI password helper. Touch ID requires a
-                                   working PAM configuration and GUI session.
+      --pam                        Validate sudo through native PAM before
+                                   cask upgrades with a 60-second timeout.
+      --no-sudo                    Disable Homebrew's use of sudo in the
+                                   background. Retry blocked upgrades in
+                                   Terminal.
       --leaves-only                Upgrade only top-level formulae that are not
                                    dependencies.
       --only                       Upgrade only these formulae and/or casks
@@ -217,6 +290,42 @@ Usage: brew autoupdate logs [options]:
 
 **Logs of the performed operations can be found at:** `~/Library/Logs/com.github.domt4.homebrew-autoupdate`
 
+### Homebrew environment preferences
+
+A scheduled job doesn't read your shell startup files. When you create the
+job, autoupdate saves exported preferences recognised by your installed
+Homebrew in the generated updater script. For example, to exclude
+self-updating casks and prevent Homebrew from quitting running apps during
+scheduled upgrades, run this in your shell before creating the job.
+
+```sh
+export HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1
+export HOMEBREW_NO_UPGRADE_QUIT_CASKS=1
+brew autoupdate start 12h --upgrade
+```
+
+`--greedy` overrides the exclusion of self-updating casks. `--cleanup`
+explicitly runs `brew cleanup` even if `HOMEBREW_NO_INSTALL_CLEANUP` disables
+automatic cleanup. Your schedule still comes from `brew autoupdate start`,
+independently of `HOMEBREW_AUTO_UPDATE_SECS`.
+
+The updater also saves custom configuration directories (`XDG_CONFIG_HOME`
+and `HOMEBREW_XDG_CONFIG_HOME`) and the `all_proxy`, `ftp_proxy`, `http_proxy`,
+`https_proxy` and `no_proxy` variables. It filters credential-related names
+and skips proxy and mirror addresses containing credentials, query strings
+or fragments. Saved values are plain text, so keep secrets out of them.
+
+`HOMEBREW_NO_SUDO=1` has the same effect as `--no-sudo` and conflicts with
+`--sudo`. The updater handles `SUDO_ASKPASS` separately and always sets
+`HOMEBREW_NO_BOTTLE_SOURCE_FALLBACK=1` to avoid unexpected source builds.
+
+Stopping and restarting reuses the saved script. To capture changed shell
+exports, save any logs you need, run `brew autoupdate delete` and create
+the job again. For settings you want to change between runs, use
+[Homebrew's environment files](https://docs.brew.sh/Manpage#environment).
+Homebrew reads `brew.env` on each invocation. A changed configuration
+directory still requires recreating the job.
+
 ## This vs `brew`'s built-in autoupdate mechanism
 
 This command mostly exists to ensure Homebrew is updated regardless of whether
@@ -242,7 +351,23 @@ export HOMEBREW_NO_AUTO_UPDATE="1"
 Please note that Homebrew slightly frowns upon people disabling the built-in
 autoupdate mechanism.
 
-## TO-DO (PRs Welcome)
+## Contributions and AI use
+
+This policy has been in effect since March 2026. My contributions to
+`homebrew-autoupdate` before then were written without AI assistance.
+
+Since then, I've used AI tools selectively to help investigate issues,
+write code and tests, and speed up pull request reviews. This helps keep
+the project manageable for me as its sole maintainer.
+
+I welcome both AI-assisted and fully AI-generated pull requests. I'll
+personally review every change before it goes into the project, including
+changes I've asked AI tools to make, and handle all merges myself.
+
+If you use AI tools, I encourage you to mention this in your commit messages
+or pull request description. A brief note about how much AI contributed is
+enough. For example, you might say that AI helped diagnose a bug, wrote
+the tests or generated the entire patch.
 
 ## History
 

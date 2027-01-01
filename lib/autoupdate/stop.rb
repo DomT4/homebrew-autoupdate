@@ -1,22 +1,14 @@
 # frozen_string_literal: true
 
-require "system_command"
-
 module Autoupdate
   module_function
 
-  def check_is_not_already_stopped
-    return if Utils.popen_read("/bin/launchctl", "list").include?(Autoupdate::Core.name)
-
-    odie <<~EOS
-      Autoupdate is not currently running; cannot stop a command that is not running.
-    EOS
-  end
-
   def stop
-    check_is_not_already_stopped
+    unless LaunchAgent.loaded?
+      odie "Autoupdate is not currently running; cannot stop a command that is not running."
+    end
 
-    SystemCommand.quiet_system "/bin/launchctl", "unload", Autoupdate::Core.plist
+    LaunchAgent.unload!
     puts "Homebrew will no longer autoupdate."
   end
 end

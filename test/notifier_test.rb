@@ -26,6 +26,55 @@ class NotifierTest < Minitest::Test
     assert_includes output, "==> Upgrading 3 outdated packages:"
   end
 
+  def test_reports_upgrades_when_brew_update_was_already_up_to_date
+    log = <<~LOG
+      ==> Updating Homebrew...
+      Already up-to-date.
+      ==> Upgrading awscli
+        2.42.4 -> 2.42.5
+      ==> Upgrading bat
+        0.26.1 -> 0.27.0
+      ==> Upgraded 2 outdated packages
+      awscli 2.42.4 -> 2.42.5
+      bat 0.26.1 -> 0.27.0
+    LOG
+    output, status = summarize(0, log)
+
+    assert_predicate status, :success?
+    assert_includes output, "Upgraded 2 packages: awscli, bat"
+    refute_includes output, "already up-to-date"
+  end
+
+  def test_reports_a_single_upgrade_without_a_summary_line
+    log = <<~LOG
+      ==> Updating Homebrew...
+      Updated 1 tap (homebrew/core).
+      ==> Upgrading bat
+        0.26.1 -> 0.27.0
+    LOG
+    output, status = summarize(0, log)
+
+    assert_predicate status, :success?
+    assert_includes output, "Upgraded 1 package: bat"
+  end
+
+  def test_reports_formula_and_cask_upgrades_together
+    log = <<~LOG
+      ==> Updating Homebrew...
+      Already up-to-date.
+      ==> Upgrading bat
+        0.26.1 -> 0.27.0
+      ==> Upgrading 1 outdated package:
+      firefox 140.0 -> 141.0
+      ==> Upgrading firefox
+        140.0 -> 141.0
+    LOG
+    output, status = summarize(0, log)
+
+    assert_predicate status, :success?
+    assert_includes output, "Upgraded 2 packages: bat, firefox"
+  end
+
   def test_reports_a_generic_success
     output, status = summarize(0, "Updated Homebrew from abc123 to def456.\n")
 
@@ -53,16 +102,21 @@ class NotifierTest < Minitest::Test
 
   def test_committed_app_matches_the_shared_version
     plist = File.join(ROOT, "notifier/brew-autoupdate.app/Contents/Info.plist")
-    output, status = Open3.capture2(
-      "/usr/bin/plutil",
-      "-extract",
-      "CFBundleShortVersionString",
-      "raw",
-      plist,
-    )
+    %w[CFBundleShortVersionString CFBundleVersion].each do |key|
+      output, status = Open3.capture2("/usr/bin/plutil", "-extract", key, "raw", plist)
+
+      assert_predicate status, :success?
+      assert_equal VERSION, output.strip, key
+    end
+  end
+
+  def test_committed_app_supports_apple_silicon_and_intel
+    binary = File.join(ROOT, "notifier/brew-autoupdate.app/Contents/MacOS/brew-autoupdate-notifier")
+    output, status = Open3.capture2("/usr/bin/lipo", "-archs", binary)
 
     assert_predicate status, :success?
-    assert_equal VERSION, output.strip
+    assert_includes output.split, "arm64"
+    assert_includes output.split, "x86_64"
   end
 
   def test_committed_app_has_a_valid_signature
