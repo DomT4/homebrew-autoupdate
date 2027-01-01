@@ -326,13 +326,25 @@ module Autoupdate
         /usr/bin/script -q /dev/null /bin/sh -c '
           exec </dev/null >&3 2>&1 3>&-
           unset SUDO_ASKPASS
-          /usr/bin/timeout -f -s KILL 60 /usr/bin/sudo -S -v -p "" || {
+          # The private terminal gets a hangup when launchd unloads the job.
+          # Ask timeout to expire immediately, then reap it before exiting.
+          cancel_validation() {
+            trap "" HUP INT TERM
+            kill -ALRM "$validation" 2>/dev/null
+            wait "$validation"
+            exit 1
+          }
+          /usr/bin/timeout -f -s KILL 60 /usr/bin/sudo -S -v -p "" &
+          validation=$!
+          trap cancel_validation HUP INT TERM
+          wait "$validation" || {
             status=$?
             if [ "$status" = 124 ]; then
               echo "Sudo authentication timed out after 60 seconds." >&2
             fi
             exit "$status"
           }
+          trap - HUP INT TERM
           # Avoid Homebrew resetting the timestamp we just validated.
           export HOMEBREW_SUDO_CHECKED=1 SUDO_ASKPASS=/usr/bin/false
           exec "$@"

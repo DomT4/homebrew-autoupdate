@@ -311,6 +311,9 @@ class CommandTest < Minitest::Test
       refute_path_exists directory/"config/brew_autoupdate_sudo_gui"
       refute_includes script.read, "/custom/askpass"
       assert_includes script.read, "/usr/bin/timeout -f -s KILL 60 /usr/bin/sudo -S -v"
+      assert_includes script.read, "trap cancel_validation HUP INT TERM"
+      assert_includes script.read, 'kill -ALRM "$validation"'
+      assert_operator script.read.index("trap - HUP INT TERM"), :<, script.read.index('exec "$@"')
       assert_includes script.read, "export HOMEBREW_SUDO_CHECKED=1 SUDO_ASKPASS=/usr/bin/false"
       assert_includes script.read, "pam_upgrade #{directory}/fake-brew upgrade --no-ask --cask"
       refute_includes script.read, "pam_upgrade #{directory}/fake-brew upgrade --no-ask --formula"
