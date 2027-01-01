@@ -92,6 +92,7 @@ module Autoupdate
       details << "Homebrew sudo: disabled (#{source})"
     end
     details << "GUI sudo prompt: yes" if script.include?("brew_autoupdate_sudo_gui")
+    details << "Sudo authentication: native PAM (60-second timeout)" if script.include?("pam_upgrade()")
     notification_mode = case script[%r{notifier/notify\.sh "\$status" "\$run_log" (\w+)}, 1]
     when "always" then "yes"
     when "error" then "failures only"

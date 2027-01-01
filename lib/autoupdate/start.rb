@@ -33,7 +33,7 @@ module Autoupdate
 
     no_sudo = args.no_sudo? || Homebrew::EnvConfig.no_sudo?
     odie "`--sudo` conflicts with HOMEBREW_NO_SUDO. Unset it or omit `--sudo`." if args.sudo? && no_sudo
-    check_saved_sudo_mode(no_sudo:) if no_sudo || args.sudo?
+    check_saved_sudo_mode(no_sudo:, pam: args.pam?) if no_sudo || args.sudo?
 
     # Each brew process reloads brew.env, including after an update. Check
     # every command in the same environment and stop on any check failure.
@@ -44,6 +44,7 @@ module Autoupdate
     if args.upgrade?
       upgrade_formulae = args.formula? || !args.cask?
       upgrade_casks = args.cask? || !args.formula?
+      cask_brew = args.pam? ? "pam_upgrade #{brew}" : brew
 
       if args.leaves_only?
         # For --leaves-only, we need to get the list of leaves and upgrade only those
@@ -80,7 +81,8 @@ module Autoupdate
         else
           ""
         end
-        auto_args << " && #{brew} upgrade --no-ask#{package_type} -v#{greedy} #{package_list}"
+        selected_brew = upgrade_casks ? cask_brew : brew
+        auto_args << " && #{selected_brew} upgrade --no-ask#{package_type} -v#{greedy} #{package_list}"
       elsif upgrade_formulae
         auto_args << " && #{brew} upgrade --no-ask --formula -v"
       end
@@ -96,7 +98,7 @@ module Autoupdate
         end
 
         greedy = args.greedy? ? " --greedy" : ""
-        auto_args << " && #{brew} upgrade --no-ask --cask -v#{greedy}"
+        auto_args << " && #{cask_brew} upgrade --no-ask --cask -v#{greedy}"
       end
 
     end
@@ -118,6 +120,8 @@ module Autoupdate
       source = args.no_sudo? ? "--no-sudo" : "HOMEBREW_NO_SUDO"
       set_env << "\n# Sudo disabled by #{source}"
       set_env << "\nexport HOMEBREW_NO_SUDO=1\nunset SUDO_ASKPASS"
+    elsif args.sudo? && args.pam?
+      set_env << "\n#{pam_upgrade_function}"
     elsif args.sudo?
       unless Utils::Path.formula_any_version_installed?("pinentry-mac")
         odie <<~EOS
@@ -225,7 +229,7 @@ module Autoupdate
       FileUtils.chmod 0555, Autoupdate::Core.location/"brew_autoupdate"
     end
 
-    if args.sudo?
+    if args.sudo? && !args.pam?
       sudo_gui_script = Autoupdate::Core.location/"brew_autoupdate_sudo_gui"
       if !sudo_gui_script.exist? || sudo_gui_script.read != sudo_gui_script_contents
         sudo_gui_script.atomic_write(sudo_gui_script_contents)
@@ -313,12 +317,50 @@ module Autoupdate
     end
   end
 
+  # Without a controlling terminal sudo normally caches by parent PID. Give
+  # validation and brew's sudo children a private tty, keeping stdio on the log.
+  def pam_upgrade_function
+    <<~SH
+      export SUDO_ASKPASS=/usr/bin/false
+      pam_upgrade() {
+        /usr/bin/script -q /dev/null /bin/sh -c '
+          exec </dev/null >&3 2>&1 3>&-
+          unset SUDO_ASKPASS
+          # The private terminal gets a hangup when launchd unloads the job.
+          # Ask timeout to expire immediately, then reap it before exiting.
+          cancel_validation() {
+            trap "" HUP INT TERM
+            kill -ALRM "$validation" 2>/dev/null
+            wait "$validation"
+            exit 1
+          }
+          /usr/bin/timeout -f -s KILL 60 /usr/bin/sudo -S -v -p "" &
+          validation=$!
+          trap cancel_validation HUP INT TERM
+          wait "$validation" || {
+            status=$?
+            if [ "$status" = 124 ]; then
+              echo "Sudo authentication timed out after 60 seconds." >&2
+            fi
+            exit "$status"
+          }
+          trap - HUP INT TERM
+          # Avoid Homebrew resetting the timestamp we just validated.
+          export HOMEBREW_SUDO_CHECKED=1 SUDO_ASKPASS=/usr/bin/false
+          exec "$@"
+        ' pam-upgrade "$@" 3>&1 >/dev/null </dev/null
+      }
+    SH
+  end
+
   # A stopped job reuses its script, including the previous sudo settings.
-  def check_saved_sudo_mode(no_sudo:)
+  def check_saved_sudo_mode(no_sudo:, pam:)
     script = Autoupdate::Core.location/"updater"
     script = Autoupdate::Core.location/"brew_autoupdate" unless script.exist?
     return unless script.exist?
-    return if sudo_disabled?(script.read) == no_sudo
+
+    contents = script.read
+    return if sudo_disabled?(contents) == no_sudo && contents.include?("pam_upgrade()") == pam
 
     odie <<~EOS
       The saved sudo setting differs from the requested mode.

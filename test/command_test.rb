@@ -89,6 +89,7 @@ class CommandTest < Minitest::Test
     assert_includes stdout, "--no-sudo"
     assert_includes stdout, "--notify-on-error"
     assert_includes stdout, "--no-notify"
+    assert_includes stdout, "--pam"
     refute_includes stdout, "--follow"
     refute_includes stdout, "--lines"
   end
@@ -145,6 +146,22 @@ class CommandTest < Minitest::Test
 
     refute_predicate status, :success?
     assert_includes output, "Options --notify-on-error and --no-notify are mutually exclusive."
+  end
+
+  def test_pam_requires_sudo_and_sudo_still_requires_upgrade
+    output, status = brew_autoupdate_error("start", "--upgrade", "--pam")
+    refute_predicate status, :success?
+    assert_includes output, "`--pam` cannot be passed without `--sudo`."
+
+    output, status = brew_autoupdate_error("start", "--sudo", "--pam")
+    refute_predicate status, :success?
+    assert_includes output, "`--sudo` cannot be passed without `--upgrade`."
+  end
+
+  def test_pam_with_sudo_and_upgrade_reaches_interval_validation
+    output, status = brew_autoupdate_error("start", "invalid", "--upgrade", "--sudo", "--pam")
+    refute_predicate status, :success?
+    assert_includes output, "The interval must be positive seconds"
   end
 
   def test_invalid_intervals_are_rejected_before_starting
@@ -255,12 +272,13 @@ class CommandTest < Minitest::Test
   end
 
   def test_generated_upgrade_commands_disable_confirmation
-    source = File.read(File.join(ROOT, "lib/autoupdate/start.rb"))
-    upgrade_lines = source.lines.grep(/#\{brew\} upgrade /)
-
-    assert_equal 4, upgrade_lines.length
-    upgrade_lines.each do |line|
-      assert_includes line, "upgrade --no-ask"
+    [[], ["--leaves-only"], ["--only=firefox"]].each do |options|
+      with_updater("--upgrade", "--sudo", "--pam", *options) do |directory, _|
+        commands = (directory/"config").glob("brew_autoupdate*").flat_map do |file|
+          file.read.scan(/fake-brew upgrade (\S+)/).flatten
+        end
+        assert_equal Array.new(options.include?("--only=firefox") ? 1 : 2, "--no-ask"), commands
+      end
     end
   end
 
@@ -282,6 +300,34 @@ class CommandTest < Minitest::Test
 
     assert_includes source, "!sudo_gui_script.exist? || sudo_gui_script.read != sudo_gui_script_contents"
     assert_includes source, "sudo_gui_script.atomic_write(sudo_gui_script_contents)"
+  end
+
+  def test_pam_limits_validation_to_the_cask_upgrade
+    environment = { "SUDO_ASKPASS" => "/custom/askpass" }
+    with_updater("--upgrade", "--sudo", "--pam", environment: environment) do |directory, stdout|
+      script = directory/"config/brew_autoupdate"
+      assert_includes stdout, "Sudo authentication: native PAM"
+      refute_includes stdout, "GUI sudo prompt: yes"
+      refute_path_exists directory/"config/brew_autoupdate_sudo_gui"
+      refute_includes script.read, "/custom/askpass"
+      assert_includes script.read, "/usr/bin/timeout -f -s KILL 60 /usr/bin/sudo -S -v"
+      assert_includes script.read, "trap cancel_validation HUP INT TERM"
+      assert_includes script.read, 'kill -ALRM "$validation"'
+      assert_operator script.read.index("trap - HUP INT TERM"), :<, script.read.index('exec "$@"')
+      assert_includes script.read, "export HOMEBREW_SUDO_CHECKED=1 SUDO_ASKPASS=/usr/bin/false"
+      assert_includes script.read, "pam_upgrade #{directory}/fake-brew upgrade --no-ask --cask"
+      refute_includes script.read, "pam_upgrade #{directory}/fake-brew upgrade --no-ask --formula"
+      _, stderr, status = Open3.capture3("/bin/sh", "-n", script.to_s)
+      assert_predicate status, :success?, stderr
+    end
+  end
+
+  def test_pam_selected_packages
+    with_updater("--upgrade", "--sudo", "--pam", "--only=firefox") do |directory, stdout|
+      script = (directory/"config/brew_autoupdate").read
+      assert_includes script, "pam_upgrade #{directory}/fake-brew upgrade --no-ask -v firefox"
+      assert_includes stdout, "Upgrade: selected packages (firefox)"
+    end
   end
 
   def test_no_sudo_requires_upgrade_and_conflicts_with_sudo
@@ -314,6 +360,7 @@ class CommandTest < Minitest::Test
       )
       assert_predicate status, :success?, stderr
       assert_includes stdout, "Homebrew sudo: disabled (--no-sudo)"
+      refute_includes stdout, "Sudo authentication: native PAM"
       refute_includes stderr, "Casks that require"
       script = directory/"config/brew_autoupdate"
       refute_includes script.read, "/test/askpass"

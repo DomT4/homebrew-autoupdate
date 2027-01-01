@@ -31,6 +31,7 @@ module Homebrew
             `--leaves-only` upgrades only top-level formulae.
             `--greedy` includes auto-updating casks.
             `--sudo` enables a GUI password prompt for cask upgrades.
+            `--pam` validates sudo before cask upgrades with a 60-second timeout.
             `--no-sudo` disables Homebrew's use of sudo in the background.
             `--ac-only` skips runs while the Mac is on battery power.
             `--notify-on-error` shows notifications only for failed runs.
@@ -82,7 +83,10 @@ module Homebrew
           switch "--sudo",
                  depends_on:  "--upgrade",
                  description: "Open a GUI password prompt when a cask upgrade requires `sudo`. " \
-                              "Requires `pinentry-mac` to be installed."
+                              "Requires `pinentry-mac` unless `--pam` is passed."
+          switch "--pam",
+                 depends_on:  "--sudo",
+                 description: "Validate sudo through native PAM before cask upgrades with a 60-second timeout."
           switch "--no-sudo",
                  depends_on:  "--upgrade",
                  description: "Disable Homebrew's use of sudo in the background. Retry blocked upgrades in Terminal."

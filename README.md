@@ -118,6 +118,30 @@ continues to upgrade top-level formulae and casks.
 To change an existing job, run `brew autoupdate delete`, then start again
 with the new options. Deleting the job also removes its logs.
 
+### Use native sudo/PAM authentication
+
+Pass `--pam` together with `--sudo` to use macOS PAM authentication.
+
+```sh
+brew autoupdate start 24h --upgrade --cleanup --sudo --pam
+```
+
+The updater requests approval before each cask upgrade batch, including
+`--only` batches that can include casks. You may see a prompt even when
+no cask needs sudo. Formula-only batches skip validation. Touch ID requires
+a configured PAM stack and access to your logged-in GUI session.
+
+If you cancel or leave the request unanswered for 60 seconds, the run
+fails without retrying or opening a password prompt. The timeout applies
+only to `sudo -v`. An approved installation can run as long as it needs.
+The job uses a private terminal and requires macOS `/usr/bin/timeout`
+and terminal-based sudo credential caching. If credentials expire before
+a later Homebrew sudo command, that command fails without prompting.
+Third-party installers can still request privileges independently.
+
+For an existing job, run `brew autoupdate delete` before starting with the new
+options. This also removes its existing logs.
+
 ### Upgrade Only Specific Packages
 
 ```sh
@@ -174,6 +198,7 @@ Common start options:
   --leaves-only upgrades only top-level formulae.
   --greedy includes auto-updating casks.
   --sudo enables a GUI password prompt for cask upgrades.
+  --pam validates sudo before cask upgrades with a 60-second timeout.
   --no-sudo disables Homebrew's use of sudo in the background.
   --ac-only skips runs while the Mac is on battery power.
   --notify-on-error shows notifications only for failed runs.
@@ -233,7 +258,9 @@ time such as 00:00 to run daily at that specific time.
                                    waiting for the first interval.
       --sudo                       Open a GUI password prompt when a cask
                                    upgrade requires sudo. Requires
-                                   pinentry-mac to be installed.
+                                   pinentry-mac unless --pam is passed.
+      --pam                        Validate sudo through native PAM before
+                                   cask upgrades with a 60-second timeout.
       --no-sudo                    Disable Homebrew's use of sudo in the
                                    background. Retry blocked upgrades in
                                    Terminal.
